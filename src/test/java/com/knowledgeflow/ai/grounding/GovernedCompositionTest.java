@@ -88,11 +88,20 @@ class GovernedCompositionTest {
     }
 
     @Test
-    void notCoveredItemsMustRestateTheQuestion() {
-        assertThat(GovernedComposer.restatesQuestion("conservar os registos contabilísticos", Q)).isTrue();
-        assertThat(GovernedComposer.restatesQuestion("prazo de 10 anos", Q)).isFalse();
-        assertThat(GovernedComposer.restatesQuestion("artigo aplicável à empresa", Q)).isFalse();
-        assertThat(GovernedComposer.restatesQuestion("a empresa está isenta desta obrigação", Q)).isFalse();
+    void notCoveredItemsMustBeLiteralExcerptsOfTheQuestion() {
+        assertThat(GovernedComposer.questionExcerpt("conservar os livros", Q)).isEqualTo("conservar os livros");
+        // grafia do modelo diferente: publica-se o texto tal como está na pergunta
+        assertThat(GovernedComposer.questionExcerpt("REGISTOS contabilisticos", Q)).isEqualTo("registos contabilísticos");
+        assertThat(GovernedComposer.questionExcerpt("prazo de 10 anos", Q)).isNull();
+        assertThat(GovernedComposer.questionExcerpt("artigo aplicável à empresa", Q)).isNull();
+        assertThat(GovernedComposer.questionExcerpt("a empresa está isenta desta obrigação", Q)).isNull();
+        // reordenação e palavras curtas acrescentadas já não passam
+        assertThat(GovernedComposer.questionExcerpt("registos e livros", Q)).isNull();
+        assertThat(GovernedComposer.questionExcerpt("os livros conservar", Q)).isNull();
+        String q2 = "A empresa pode deduzir despesas?";
+        assertThat(GovernedComposer.questionExcerpt("empresa não pode deduzir despesas", q2)).isNull();
+        assertThat(GovernedComposer.questionExcerpt("empresa pode deduzir despesas", q2)).isEqualTo("empresa pode deduzir despesas");
+        assertThat(GovernedComposer.questionExcerpt("livros", Q)).isNull(); // uma só palavra
     }
 
     // --- composição ---
@@ -105,7 +114,7 @@ class GovernedCompositionTest {
                 "**" + irc.title() + "**", "**" + iva.title() + "**", irc.content(), irc.shortAnswer(), iva.content(),
                 GovernedComposer.SUMMARY_LABEL, GovernedComposer.DEVELOPMENT_LABEL, GovernedComposer.SEPARATOR,
                 GovernedComposer.provenance(irc), GovernedComposer.provenance(iva),
-                GovernedComposer.NOT_COVERED_HEADING + "\n- conservar os livros",
+                GovernedComposer.NOT_COVERED_HEADING + "\n- «conservar os livros»",
                 GovernedComposer.CONCRETE_SITUATION_NOTICE, GovernedComposer.SELECTION_NOTICE));
         for (String paragraph : body.split("\n\n")) {
             assertThat(allowed).as("parágrafo publicado: %s", paragraph).contains(paragraph);
@@ -140,7 +149,8 @@ class GovernedCompositionTest {
         assertThat(r.answer()).contains(irc.content(), irc.shortAnswer()).doesNotContain(iva.content());
         assertThat(r.sources()).extracting(AnswerSource::sourceQaId).containsExactly(irc.sourceQaId());
         assertThat(r.foundations()).extracting(GroundingFoundation::sourceQaId).containsExactly(irc.sourceQaId());
-        assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.SUPPORTED);
+        // sem matérias não abrangidas identificadas, a cobertura integral continua por demonstrar
+        assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.PARTIALLY_SUPPORTED);
         assertThat(r.providerCalled()).isTrue();
         assertThat(r.inputTokens()).isEqualTo(900);
     }
@@ -199,9 +209,45 @@ class GovernedCompositionTest {
 
         GroundedAIResponse r = service(0.80).process(Q, null, List.of(irc));
 
-        assertThat(r.answer()).contains("- registos contabilísticos").doesNotContain("12 anos");
+        assertThat(r.answer()).contains("- «registos contabilísticos»").doesNotContain("12 anos");
         assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.PARTIALLY_SUPPORTED);
         assertThat(r.missingInformation()).containsExactly("registos contabilísticos");
+    }
+
+    @Test
+    void wholeNotCoveredListRejectedStillNeverDeclaresSufficientSupport() {
+        modelReturns("{\"unidades\":[{\"id\":\"U1\",\"classificacao\":\"PERTINENTE\",\"divergencia_campos\":false}],"
+                + "\"nao_abrange\":[\"o prazo especial de 12 anos\",\"empresa não deve conservar\"],\"situacao_concreta\":false}");
+
+        GroundedAIResponse r = service(0.80).process(Q, null, List.of(irc));
+
+        assertThat(r.answer()).doesNotContain("12 anos", "não deve conservar", GovernedComposer.NOT_COVERED_HEADING);
+        assertThat(r.missingInformation()).isEmpty();
+        assertThat(r.supportStatus()).isNotEqualTo(AnswerSupportStatus.SUPPORTED);
+    }
+
+    @Test
+    void mixedClassificationsDoNotDeclareTheKnowledgeInapplicable() {
+        modelReturns("{\"unidades\":[{\"id\":\"U1\",\"classificacao\":\"INAPLICAVEL\",\"divergencia_campos\":false},"
+                + "{\"id\":\"U2\",\"classificacao\":\"NAO_PERTINENTE\",\"divergencia_campos\":false}],"
+                + "\"nao_abrange\":[],\"situacao_concreta\":false}");
+        GroundedAIResponse r = service(0.80).process(Q, null, List.of(irc, iva));
+        assertThat(r.answer()).isEqualTo(SafeResponseFactory.MIXED_SELECTION_ANSWER);
+
+        modelReturns("{\"unidades\":[{\"id\":\"U1\",\"classificacao\":\"INAPLICAVEL\",\"divergencia_campos\":false},"
+                + "{\"id\":\"U2\",\"classificacao\":\"INAPLICAVEL\",\"divergencia_campos\":false}],"
+                + "\"nao_abrange\":[],\"situacao_concreta\":false}");
+        assertThat(service(0.80).process(Q, null, List.of(irc, iva)).answer())
+                .isEqualTo(SafeResponseFactory.NOT_APPLICABLE_ANSWER);
+    }
+
+    @Test
+    void fieldsDifferingOnlyInWhitespaceAreBothReproducedLiterally() {
+        RetrievedCase spaced = new RetrievedCase("Unidade", "q", "Texto  validado.\nSegunda linha.", 0.9,
+                SourceKind.KNOWLEDGE_QA, UUID.randomUUID(), "Texto validado. Segunda linha.", 3);
+        String body = GovernedComposer.compose(List.of(spaced), Map.of(), List.of(), false);
+        assertThat(body).contains("Texto  validado.\nSegunda linha.", "Texto validado. Segunda linha.",
+                GovernedComposer.SUMMARY_LABEL, GovernedComposer.DEVELOPMENT_LABEL);
     }
 
     @Test

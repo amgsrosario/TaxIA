@@ -296,7 +296,8 @@ public class GroundingService {
 
         List<RetrievedCase> published = new java.util.ArrayList<>();
         java.util.Map<RetrievedCase, Boolean> divergence = new java.util.HashMap<>();
-        boolean anyInapplicable = false;
+        int inapplicable = 0;
+        int notPertinent = 0;
         for (int i = 0; i < authorised.size(); i++) {
             String id = GovernedComposer.unitId(i);
             GovernedComposer.UnitClassification uc = selection.units().stream()
@@ -308,21 +309,29 @@ public class GroundingService {
                 published.add(c);
                 divergence.put(c, uc.fieldsDiverge());
             } else if (uc.classification() == GovernedComposer.Classification.INAPLICAVEL) {
-                anyInapplicable = true;
+                inapplicable++;
+            } else {
+                notPertinent++;
             }
         }
         if (published.isEmpty()) {
-            SafeResponseFactory.LimitCause cause = anyInapplicable
+            // O motivo global só é afirmado quando todas as unidades o confirmam; classificações mistas
+            // têm motivo próprio (não se declara inaplicável o que só foi classificado como não pertinente).
+            SafeResponseFactory.LimitCause cause = notPertinent == 0
                     ? SafeResponseFactory.LimitCause.NOT_APPLICABLE
-                    : SafeResponseFactory.LimitCause.NOT_RESPONSIVE;
+                    : inapplicable == 0
+                            ? SafeResponseFactory.LimitCause.NOT_RESPONSIVE
+                            : SafeResponseFactory.LimitCause.MIXED_SELECTION;
             com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", cause.name());
             return safeResponseFactory.buildSelectionLimit(assessment, cause, aiResponse);
         }
 
         String body = GovernedComposer.compose(published, divergence, selection.notCovered(), selection.concreteSituation());
+        // A ausência de matérias não abrangidas identificadas não demonstra cobertura integral da pergunta:
+        // a composição governada nunca declara suporte suficiente.
         AnswerSupportStatus status = assessment.status() == AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
                 ? AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
-                : selection.notCovered().isEmpty() ? AnswerSupportStatus.SUPPORTED : AnswerSupportStatus.PARTIALLY_SUPPORTED;
+                : AnswerSupportStatus.PARTIALLY_SUPPORTED;
         boolean humanReview = assessment.humanReviewRequired();
         // As fontes e os fundamentos são exclusivamente as unidades publicadas.
         List<AnswerSource> sources = published.stream()

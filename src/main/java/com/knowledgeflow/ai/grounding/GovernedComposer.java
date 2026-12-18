@@ -59,9 +59,9 @@ public class GovernedComposer {
             Na dúvida, não escolhas PERTINENTE.
             "divergencia_campos": true só se a SÍNTESE e o DESENVOLVIMENTO da mesma unidade disserem coisas
             incompatíveis entre si (não basta um ter mais pormenor do que o outro).
-            "nao_abrange": as partes do que a pergunta pede a que nenhuma unidade PERTINENTE responde, escritas
-            apenas com palavras da própria pergunta, sem respostas, interpretações nem conclusões; [] se nada
-            ficar por abranger.
+            "nao_abrange": as partes do que a pergunta pede a que nenhuma unidade PERTINENTE responde, cada uma
+            copiada literalmente da pergunta como excerto contínuo (sem mudar, acrescentar nem reordenar
+            palavras); [] se nada ficar por abranger.
             "situacao_concreta": true se a pergunta descreve a situação concreta de uma pessoa ou entidade e pede
             uma conclusão para ela; false se pede informação sobre o regime em geral.
             Responde exclusivamente com UM objecto JSON, sem texto antes ou depois:
@@ -74,7 +74,7 @@ public class GovernedComposer {
             + "expõe o regime e as condições de aplicação, cuja verificação no caso concreto não foi feita._";
     static final String DIVERGENCE_NOTICE = "_A síntese e o desenvolvimento desta informação não são inteiramente "
             + "coincidentes; ambos são apresentados tal como foram validados._";
-    static final String NOT_COVERED_HEADING = "**Esta resposta não abrange:**";
+    static final String NOT_COVERED_HEADING = "**Partes da pergunta que esta resposta não abrange:**";
     static final String SUMMARY_LABEL = "*Síntese validada*";
     static final String DEVELOPMENT_LABEL = "*Desenvolvimento validado*";
     static final String SEPARATOR = "---";
@@ -84,7 +84,6 @@ public class GovernedComposer {
     private static final int MAX_NOT_COVERED = 5;
     private static final int MAX_NOT_COVERED_LENGTH = 160;
     private static final Pattern FENCE = Pattern.compile("^```(?:json)?\\s*\\n(.*)\\n```$", Pattern.DOTALL);
-    private static final Pattern FORBIDDEN_IN_NOT_COVERED = Pattern.compile("[0-9%€§]|\\bart(?:igo)?s?\\b|\\bn\\.º");
     private static final Pattern MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern NON_ALNUM = Pattern.compile("[^a-z0-9]+");
 
@@ -169,30 +168,40 @@ public class GovernedComposer {
             if (!item.isTextual()) return Selection.failure("nao_abrange inválido");
             String s = item.asText().strip();
             if (s.isEmpty()) continue;
-            if (accepted.size() < MAX_NOT_COVERED && restatesQuestion(s, question)) accepted.add(s);
+            String excerpt = accepted.size() < MAX_NOT_COVERED ? questionExcerpt(s, question) : null;
+            if (excerpt != null && !accepted.contains(excerpt)) accepted.add(excerpt);
             else dropped.add(s);
         }
         return new Selection(List.copyOf(byId.values()), List.copyOf(accepted), List.copyOf(dropped),
                 concrete.asBoolean(), null);
     }
 
+    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final int MIN_EXCERPT_WORDS = 2;
+
     /**
-     * Uma indicação de matéria não abrangida só é aceite se reformular a pergunta: curta, sem números,
-     * percentagens, valores nem artigos, e com todas as palavras com mais de três letras presentes na pergunta.
-     * Assim não pode introduzir uma interpretação ou uma conclusão fiscal.
+     * Uma indicação de matéria não abrangida só é aceite se for um excerto contínuo da própria pergunta
+     * (as mesmas palavras, pela mesma ordem, sem acrescentos). O que se publica é o excerto tal como está
+     * escrito na pergunta, e nunca o texto do modelo: assim não pode introduzir interpretação, conclusão
+     * nem inversão de sentido. Devolve {@code null} se a indicação não for um excerto.
      */
-    static boolean restatesQuestion(String item, String question) {
-        if (item.length() > MAX_NOT_COVERED_LENGTH || FORBIDDEN_IN_NOT_COVERED.matcher(item.toLowerCase(Locale.ROOT)).find()) {
-            return false;
+    static String questionExcerpt(String item, String question) {
+        if (item == null || question == null || item.length() > MAX_NOT_COVERED_LENGTH) return null;
+        List<String> itemWords = new ArrayList<>();
+        for (java.util.regex.Matcher m = WORD.matcher(item); m.find(); ) itemWords.add(normalize(m.group()));
+        if (itemWords.size() < MIN_EXCERPT_WORDS) return null;
+        List<String> qWords = new ArrayList<>();
+        List<int[]> qSpans = new ArrayList<>();
+        for (java.util.regex.Matcher m = WORD.matcher(question); m.find(); ) {
+            qWords.add(normalize(m.group()));
+            qSpans.add(new int[] {m.start(), m.end()});
         }
-        Set<String> questionWords = new HashSet<>(List.of(normalize(question).split(" ")));
-        int content = 0;
-        for (String w : normalize(item).split(" ")) {
-            if (w.length() <= 3) continue;
-            content++;
-            if (!questionWords.contains(w)) return false;
+        for (int i = 0; i + itemWords.size() <= qWords.size(); i++) {
+            if (qWords.subList(i, i + itemWords.size()).equals(itemWords)) {
+                return question.substring(qSpans.get(i)[0], qSpans.get(i + itemWords.size() - 1)[1]);
+            }
         }
-        return content > 0;
+        return null;
     }
 
     /** Texto publicado: as unidades pertinentes completas e as linhas fixas aplicáveis. */
@@ -202,9 +211,11 @@ public class GovernedComposer {
         for (RetrievedCase u : published) {
             List<String> parts = new ArrayList<>();
             parts.add("**" + u.title() + "**");
-            String summary = u.shortAnswer() == null ? "" : u.shortAnswer().strip();
-            String development = u.content() == null ? "" : u.content().strip();
-            boolean sameText = summary.isEmpty() || squash(summary).equals(squash(development));
+            // Reprodução literal: os campos validados são publicados exactamente como estão guardados.
+            // Só se publica um campo quando a síntese falta ou é exactamente igual ao desenvolvimento.
+            String summary = u.shortAnswer() == null ? "" : u.shortAnswer();
+            String development = u.content() == null ? "" : u.content();
+            boolean sameText = summary.isBlank() || summary.equals(development);
             if (sameText) {
                 parts.add(development);
             } else {
@@ -220,7 +231,7 @@ public class GovernedComposer {
         StringBuilder sb = new StringBuilder(String.join("\n\n" + SEPARATOR + "\n\n", blocks));
         if (!notCovered.isEmpty()) {
             sb.append("\n\n").append(NOT_COVERED_HEADING);
-            notCovered.forEach(n -> sb.append("\n- ").append(n));
+            notCovered.forEach(n -> sb.append("\n- «").append(n).append("»"));
         }
         if (concreteSituation) sb.append("\n\n").append(CONCRETE_SITUATION_NOTICE);
         sb.append("\n\n").append(SELECTION_NOTICE);
@@ -236,9 +247,6 @@ public class GovernedComposer {
         return s == null || s.isBlank() ? "—" : s;
     }
 
-    private static String squash(String s) {
-        return s.replaceAll("\\s+", " ").strip();
-    }
 
     static String normalize(String text) {
         if (text == null) return "";

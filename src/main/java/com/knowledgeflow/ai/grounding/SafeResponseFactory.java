@@ -33,6 +33,8 @@ public class SafeResponseFactory {
         KNOWLEDGE_INSUFFICIENT,
         /** I2: a classificação não encontrou, no conhecimento autorizado, nada que responda à pergunta. */
         NOT_RESPONSIVE,
+        /** I2: parte do conhecimento encontrado não responde à pergunta e parte não se aplica à situação descrita. */
+        MIXED_SELECTION,
         /** I2: a classificação falhou ou ficou fora do protocolo. */
         SELECTION_FAILED
     }
@@ -68,6 +70,10 @@ public class SafeResponseFactory {
 
     static final String NOT_RESPONSIVE_ANSWER =
             "O conhecimento validado encontrado não responde a esta pergunta.";
+
+    static final String MIXED_SELECTION_ANSWER =
+            "O conhecimento validado encontrado não é usado para responder: parte dele não responde a esta "
+            + "pergunta e parte não se aplica à situação nela descrita.";
 
     static final String SELECTION_FAILED_ANSWER =
             "Não foi possível identificar, no conhecimento validado encontrado, o que responde a esta pergunta; "
@@ -121,6 +127,7 @@ public class SafeResponseFactory {
             case APPLICABILITY_UNCONFIRMED -> APPLICABILITY_UNCONFIRMED_ANSWER;
             case KNOWLEDGE_INSUFFICIENT -> KNOWLEDGE_INSUFFICIENT_ANSWER;
             case NOT_RESPONSIVE -> NOT_RESPONSIVE_ANSWER;
+            case MIXED_SELECTION -> MIXED_SELECTION_ANSWER;
             case SELECTION_FAILED -> SELECTION_FAILED_ANSWER;
         };
     }
