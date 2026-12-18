@@ -86,6 +86,8 @@ class DomainExclusionTest {
             "Não sei se é IRS ou não é IRC",
             "É IRS ou não é IRC?",
             "Talvez não seja IRC, mas sim IRS?",
+            "Talvez, não seja IRC, mas sim IRS?",
+            "Não sei se, afinal, não é IRC ou IRS.",
             "Não sei se não é IRC em vez de IRS.",
             "Então, não é IRC, pois não?",
             "Mas não é IRC?",

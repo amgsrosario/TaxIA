@@ -206,15 +206,20 @@ public class FiscalScopeClassifier {
             boolean interrogative = sentence.contains("?");
             String wholeSentence = AIMI.matcher(normalize(sentence)).replaceAll("aimi");
             java.util.regex.Matcher clauses = CLAUSE.matcher(sentence);
+            StringBuilder earlierClauses = new StringBuilder();
             while (clauses.find()) {
                 String raw = clauses.group();
                 String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
+                String earlier = earlierClauses.toString();
+                earlierClauses.append(' ').append(clause);
                 for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
                     java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
                             .matcher(clause);
                     while (m.find()) {
                         String before = clause.substring(0, m.start()).trim();
-                        String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
+                        // A janela de dúvida atravessa as vírgulas: as três palavras anteriores na frase.
+                        String beforeInSentence = (earlier + " " + before).trim();
+                        String[] tokens = beforeInSentence.isEmpty() ? new String[0] : beforeInSentence.split(" +");
                         String window = String.join(" ",
                                 java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                         // Precedência: (1) dúvida ou alternativa expressa protege sempre; (2) havendo outro
