@@ -86,6 +86,7 @@ public class GovernedComposer {
     static String undisplayedGapNotice(List<String> shownNotCovered) {
         return shownNotCovered.isEmpty() ? UNDISPLAYED_GAP_NOTICE : UNDISPLAYED_FURTHER_GAP_NOTICE;
     }
+    static final String NO_DEVELOPMENT = "_Sem desenvolvimento registado._";
     static final String NO_SUMMARY = "_Sem síntese registada._";
     static final String SEPARATOR = "---";
 
@@ -242,7 +243,9 @@ public class GovernedComposer {
             parts.add(SUMMARY_LABEL);
             parts.add(u.shortAnswer() == null || u.shortAnswer().isEmpty() ? NO_SUMMARY : u.shortAnswer());
             parts.add(DEVELOPMENT_LABEL);
-            parts.add(development);
+            // A recuperação só autoriza unidades com technical_answer não nulo (RagSearchService), pelo que
+            // o conteúdo é o desenvolvimento e nunca a síntese; um desenvolvimento vazio é indicado.
+            parts.add(development.isEmpty() ? NO_DEVELOPMENT : development);
             boolean differ = u.shortAnswer() != null && !u.shortAnswer().equals(development);
             if (Boolean.TRUE.equals(divergence.get(u)) && differ) parts.add(DIVERGENCE_NOTICE);
             parts.add(provenance(u));

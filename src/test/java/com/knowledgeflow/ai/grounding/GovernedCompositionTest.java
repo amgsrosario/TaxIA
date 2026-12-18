@@ -272,6 +272,15 @@ class GovernedCompositionTest {
     }
 
     @Test
+    void emptyDevelopmentIsIndicatedAndTheSummaryIsNotRepeatedAsDevelopment() {
+        RetrievedCase noDev = new RetrievedCase("Unidade", "q", "", 0.9,
+                SourceKind.KNOWLEDGE_QA, UUID.randomUUID(), "Síntese.", 3);
+        String body = GovernedComposer.compose(List.of(noDev), Map.of(), List.of(), false);
+        assertThat(body).contains(GovernedComposer.NO_DEVELOPMENT);
+        assertThat(body.split("Síntese\\.", -1)).hasSize(2);
+    }
+
+    @Test
     void missingSummaryIsIndicatedByAFixedLine() {
         RetrievedCase noSummary = new RetrievedCase("Unidade", "q", "Desenvolvimento.", 0.9,
                 SourceKind.KNOWLEDGE_QA, UUID.randomUUID(), null, 3);

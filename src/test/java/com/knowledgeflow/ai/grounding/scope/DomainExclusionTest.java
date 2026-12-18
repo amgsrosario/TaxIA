@@ -80,6 +80,10 @@ class DomainExclusionTest {
             "Porque não é IRC neste caso?",
             "Então não é IRC?",
             "Neste caso não é o IRC?",
+            "E não é IRC neste caso?",
+            "Então não IRC?",
+            "Mas não é IRC?",
+            "Não é IRC? Pergunto sobre IRS.",
     })
     void doubtComparisonAndContextAreNotExclusion(String question) {
         assertThat(classifier.classify(question).excludedDomains()).isEmpty();

@@ -69,9 +69,9 @@ public class FiscalScopeClassifier {
      * não é sujeito a IRC tem de…?" continua a ser exclusão.
      */
     private static final Pattern TAG_QUESTION = Pattern.compile(
-            "nao (?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$");
-    /** Coordenação contrastiva antes da negação ("IRS e não IRC", "IRS mas não é IRC"): é exclusão. */
-    private static final Pattern CONTRAST_BEFORE = Pattern.compile("(?:^| )(?:e|mas|porem|contudo)$");
+            "nao (?:(?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$|(?:(?:o|a|ao|em|no|na) )?\\w+$)");
+    /** Fim de frase: a menção contrastiva de outro imposto é procurada só dentro da mesma frase. */
+    private static final Pattern SENTENCE_END = Pattern.compile("[.;:!?\\n]");
     /** Orações, com o sinal que as termina. */
     private static final Pattern CLAUSE = Pattern.compile("[^.;:!?,\\n]+[.;:!?,\\n]*");
 
@@ -197,10 +197,14 @@ public class FiscalScopeClassifier {
             return excluded;
         }
         java.util.regex.Matcher clauses = CLAUSE.matcher(text);
+        StringBuilder sentenceSoFar = new StringBuilder();
         while (clauses.find()) {
             String raw = clauses.group();
             boolean interrogative = raw.contains("?");
             String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
+            String earlierInSentence = sentenceSoFar.toString();
+            if (SENTENCE_END.matcher(raw).find()) sentenceSoFar.setLength(0);
+            else sentenceSoFar.append(' ').append(clause);
             for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
                 java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
                         .matcher(clause);
@@ -210,16 +214,26 @@ public class FiscalScopeClassifier {
                     String window = String.join(" ",
                             java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                     if (DOUBT_BEFORE.matcher(window).find()) continue;
-                    // Pergunta directa ("Não é IRC?", "Porque não é IRC?") só com a forma copulativa e sem
-                    // coordenação contrastiva; a forma "não IRC" e "IRS e não (é) IRC?" são exclusões.
+                    // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
+                    // exclusão, salvo se a mesma frase nomear antes outro imposto: aí é contraste
+                    // ("O que se aplica a IRS e não IRC?", "Vale em IRS, não IRC?").
                     if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
-                            && !CONTRAST_BEFORE.matcher(before).find()) continue;
+                            && !mentionsOtherDomain(earlierInSentence + " " + before, e.getKey())) continue;
                     excluded.add(e.getKey());
                     chained(clause.substring(m.end()), excluded);
                 }
             }
         }
         return excluded;
+    }
+
+    private static boolean mentionsOtherDomain(String normalizedText, TaxDomain self) {
+        for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
+            if (e.getKey() != self && Pattern.compile("\\b(?:" + e.getValue() + ")\\b").matcher(normalizedText).find()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** "… nem IRC", "… nem o IVA": a exclusão estende-se aos impostos encadeados por "nem". */
