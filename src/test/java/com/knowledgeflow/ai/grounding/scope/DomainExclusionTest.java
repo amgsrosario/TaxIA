@@ -82,6 +82,8 @@ class DomainExclusionTest {
             "Neste caso não é o IRC?",
             "E não é IRC neste caso?",
             "Então não IRC?",
+            "Não é IRC, neste caso?",
+            "Então, não é IRC, pois não?",
             "Mas não é IRC?",
             "Não é IRC? Pergunto sobre IRS.",
     })

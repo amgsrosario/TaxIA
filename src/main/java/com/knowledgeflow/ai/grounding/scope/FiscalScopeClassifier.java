@@ -70,8 +70,8 @@ public class FiscalScopeClassifier {
      */
     private static final Pattern TAG_QUESTION = Pattern.compile(
             "nao (?:(?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$|(?:(?:o|a|ao|em|no|na) )?\\w+$)");
-    /** Fim de frase: a menção contrastiva de outro imposto é procurada só dentro da mesma frase. */
-    private static final Pattern SENTENCE_END = Pattern.compile("[.;:!?\\n]");
+    /** Frases, com o sinal que as termina: o contraste e a interrogação avaliam-se dentro da mesma frase. */
+    private static final Pattern SENTENCE = Pattern.compile("[^.;:!?\\n]+[.;:!?\\n]*");
     /** Orações, com o sinal que as termina. */
     private static final Pattern CLAUSE = Pattern.compile("[^.;:!?,\\n]+[.;:!?,\\n]*");
 
@@ -196,31 +196,35 @@ public class FiscalScopeClassifier {
         if (text == null || text.isBlank()) {
             return excluded;
         }
-        java.util.regex.Matcher clauses = CLAUSE.matcher(text);
-        StringBuilder sentenceSoFar = new StringBuilder();
-        while (clauses.find()) {
-            String raw = clauses.group();
-            boolean interrogative = raw.contains("?");
-            String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
-            String earlierInSentence = sentenceSoFar.toString();
-            if (SENTENCE_END.matcher(raw).find()) sentenceSoFar.setLength(0);
-            else sentenceSoFar.append(' ').append(clause);
-            for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
-                java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
-                        .matcher(clause);
-                while (m.find()) {
-                    String before = clause.substring(0, m.start()).trim();
-                    String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
-                    String window = String.join(" ",
-                            java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
-                    if (DOUBT_BEFORE.matcher(window).find()) continue;
-                    // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
-                    // exclusão, salvo se a mesma frase nomear antes outro imposto: aí é contraste
-                    // ("O que se aplica a IRS e não IRC?", "Vale em IRS, não IRC?").
-                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
-                            && !mentionsOtherDomain(earlierInSentence + " " + before, e.getKey())) continue;
-                    excluded.add(e.getKey());
-                    chained(clause.substring(m.end()), excluded);
+        java.util.regex.Matcher sentences = SENTENCE.matcher(text);
+        while (sentences.find()) {
+            // O carácter interrogativo é o da frase inteira ("Não é IRC, neste caso?"), não o da oração.
+            String sentence = sentences.group();
+            boolean interrogative = sentence.contains("?");
+            java.util.regex.Matcher clauses = CLAUSE.matcher(sentence);
+            StringBuilder sentenceSoFar = new StringBuilder();
+            while (clauses.find()) {
+                String raw = clauses.group();
+                String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
+                String earlierInSentence = sentenceSoFar.toString();
+                sentenceSoFar.append(' ').append(clause);
+                for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
+                    java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
+                            .matcher(clause);
+                    while (m.find()) {
+                        String before = clause.substring(0, m.start()).trim();
+                        String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
+                        String window = String.join(" ",
+                                java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
+                        if (DOUBT_BEFORE.matcher(window).find()) continue;
+                        // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
+                        // exclusão, salvo se a mesma frase nomear antes outro imposto: aí é contraste
+                        // ("O que se aplica a IRS e não IRC?", "Vale em IRS, não IRC?").
+                        if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
+                                && !mentionsOtherDomain(earlierInSentence + " " + before, e.getKey())) continue;
+                        excluded.add(e.getKey());
+                        chained(clause.substring(m.end()), excluded);
+                    }
                 }
             }
         }
