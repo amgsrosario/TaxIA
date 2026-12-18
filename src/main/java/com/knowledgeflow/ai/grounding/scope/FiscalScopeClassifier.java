@@ -201,13 +201,11 @@ public class FiscalScopeClassifier {
             // O carácter interrogativo é o da frase inteira ("Não é IRC, neste caso?"), não o da oração.
             String sentence = sentences.group();
             boolean interrogative = sentence.contains("?");
+            String wholeSentence = AIMI.matcher(normalize(sentence)).replaceAll("aimi");
             java.util.regex.Matcher clauses = CLAUSE.matcher(sentence);
-            StringBuilder sentenceSoFar = new StringBuilder();
             while (clauses.find()) {
                 String raw = clauses.group();
                 String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
-                String earlierInSentence = sentenceSoFar.toString();
-                sentenceSoFar.append(' ').append(clause);
                 for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
                     java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
                             .matcher(clause);
@@ -218,10 +216,12 @@ public class FiscalScopeClassifier {
                                 java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                         if (DOUBT_BEFORE.matcher(window).find()) continue;
                         // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
-                        // exclusão, salvo se a mesma frase nomear antes outro imposto: aí é contraste
-                        // ("O que se aplica a IRS e não IRC?", "Vale em IRS, não IRC?").
+                        // exclusão, salvo se a mesma frase nomear outro imposto, antes ou depois: aí é
+                        // contraste ("IRS e não IRC?", "Não IRC, apenas IRS, qual o prazo?"). Na dúvida
+                        // prevalece a exclusão, cujo efeito é uma resposta-limite e não o uso de conhecimento
+                        // do imposto excluído.
                         if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
-                                && !mentionsOtherDomain(earlierInSentence + " " + before, e.getKey())) continue;
+                                && !mentionsOtherDomain(wholeSentence, e.getKey())) continue;
                         excluded.add(e.getKey());
                         chained(clause.substring(m.end()), excluded);
                     }
