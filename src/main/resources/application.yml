@@ -146,6 +146,6 @@ knowledgeflow:
     # KF-DEMO-PARCEIRO I2 (experimental): legacy | governed; limiar mínimo de recuperação do modo governed.
     composition:
       mode: ${GROUNDING_COMPOSITION_MODE:legacy}
-      minimum-score: ${GROUNDING_GOVERNED_MIN_SCORE:0.80}
+      minimum-score: ${GROUNDING_GOVERNED_MIN_SCORE:0.85}
     scope-gate:
       enabled: ${GROUNDING_SCOPE_GATE_ENABLED:true}
