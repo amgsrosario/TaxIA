@@ -62,7 +62,10 @@ public class FiscalScopeClassifier {
     /** Impostos como palavras simples, depois de o AIMI ter sido reduzido a "aimi". */
     private static final Map<TaxDomain, String> DOMAIN_WORDS;
     /** Dúvida imediatamente antes da exclusão ("não sei se não é IRC", "será que não é IRC"). */
-    private static final Pattern DOUBT_BEFORE = Pattern.compile("\\b(?:se|sei|saber|duvida\\w*|talvez|sera|seria|ou|qual|quais)\\b");
+    /** Dúvida ou alternativa expressa: protege sempre ("Não sei se é IRS ou não é IRC"). */
+    private static final Pattern DOUBT_BEFORE = Pattern.compile("\\b(?:se|sei|saber|duvida\\w*|talvez|sera|seria|ou)\\b");
+    /** Palavra interrogativa: protege só sem contraste com outro imposto na mesma frase. */
+    private static final Pattern QUESTION_WORD_BEFORE = Pattern.compile("\\b(?:qual|quais)\\b");
     /**
      * Pergunta sobre o próprio imposto ("Não é IRC?", "Porque não é IRC neste caso?", "Então não IRC?"):
      * numa oração interrogativa, a negação copulativa ou simples do imposto interroga, não exclui. "Quem
@@ -214,11 +217,13 @@ public class FiscalScopeClassifier {
                         String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
                         String window = String.join(" ",
                                 java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
-                        // Princípio conservador comum às duas excepções (dúvida e pergunta directa): só se
-                        // aplicam se a frase não nomear outro imposto, em qualquer posição. Havendo outro
-                        // imposto, a negação é contraste e prevalece a exclusão (efeito: resposta-limite).
+                        // Precedência: (1) dúvida ou alternativa expressa protege sempre; (2) havendo outro
+                        // imposto na mesma frase, em qualquer posição, a negação é contraste e prevalece a
+                        // exclusão (efeito: resposta-limite); (3) sem contraste, palavra interrogativa e
+                        // pergunta directa não são exclusão.
+                        if (DOUBT_BEFORE.matcher(window).find()) continue;
                         boolean contrast = mentionsOtherDomain(wholeSentence, e.getKey());
-                        if (!contrast && DOUBT_BEFORE.matcher(window).find()) continue;
+                        if (!contrast && QUESTION_WORD_BEFORE.matcher(window).find()) continue;
                         // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
                         // exclusão, salvo se a mesma frase nomear outro imposto, antes ou depois: aí é
                         // contraste ("IRS e não IRC?", "Não IRC, apenas IRS, qual o prazo?"). Na dúvida
