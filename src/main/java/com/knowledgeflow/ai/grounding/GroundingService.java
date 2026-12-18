@@ -4,6 +4,7 @@ import com.knowledgeflow.ai.AIRequest;
 import com.knowledgeflow.ai.AIResponse;
 import com.knowledgeflow.ai.AIService;
 import com.knowledgeflow.ai.grounding.scope.FiscalScopeFilter;
+import com.knowledgeflow.ai.grounding.scope.ScopeReason;
 import com.knowledgeflow.rag.RagSearchService.RetrievedCase;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,12 +23,19 @@ public class GroundingService {
             1. O contexto documental fornecido abaixo é a única fonte factual autorizada.
             2. Não cites artigos, leis, taxas, prazos, datas ou valores ausentes do contexto.
             3. Não completes lacunas com conhecimento de memória.
-            4. Se o contexto não cobrir a pergunta, indica explicitamente que não tens base suficiente.
+            4. Se o contexto não cobrir a pergunta ou parte dela, diz expressamente que essa parte não é
+               respondida pela informação validada disponível, sem a completar.
             5. Distingue os factos fornecidos da tua interpretação.
             6. Identifica os elementos em falta quando não consegues responder plenamente.
-            7. Indica quando a resposta deve ser validada por um profissional qualificado.
+            7. Comunica expressamente as condições, excepções e limitações de aplicação que constam do
+               contexto. Se a pergunta descrever uma situação concreta, não concluas sobre ela: apresenta o
+               regime e as condições que teriam de se verificar para que se aplique.
             8. Não afirmes ter consultado fontes externas ao contexto fornecido.
             9. Não inventes fontes, artigos, taxas, prazos ou valores.
+            10. Responde directamente ao utilizador: não te refiras ao "contexto", aos "documentos fornecidos",
+                à "base de conhecimento" nem ao funcionamento do sistema.
+            11. Não acrescentes recomendações de consulta a profissionais nem advertências genéricas; quando
+                forem necessárias, são acrescentadas pelo sistema.
             """;
 
     private final ContextSufficiencyEvaluator evaluator;
@@ -59,7 +67,9 @@ public class GroundingService {
 
         // Só os candidatos relevantes e sem contradição de âmbito (M4-SCOPE) seguem para a
         // avaliação, o prompt, o validador e as fontes.
-        List<RetrievedCase> relevantCases = scopeFilter.filter(question, filterByRelevance(retrievedCases));
+        List<RetrievedCase> relevanceKept = filterByRelevance(retrievedCases);
+        FiscalScopeFilter.FilterOutcome scopeOutcome = scopeFilter.filterDetailed(question, relevanceKept);
+        List<RetrievedCase> relevantCases = scopeOutcome.kept();
 
         ContextSufficiencyAssessment assessment = evaluator.evaluate(relevantCases, question);
         com.knowledgeflow.ai.transcript.GroundingTrace.fact("assessmentStatus", assessment.status().name());
@@ -69,7 +79,9 @@ public class GroundingService {
 
         if (!assessment.isSufficient() && props.skipProviderWhenContextInsufficient()) {
             log.info("Skipping provider: context insufficient (status={})", assessment.status());
-            return safeResponseFactory.buildRefusal(assessment);
+            SafeResponseFactory.LimitCause cause = limitCause(relevanceKept, scopeOutcome);
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", cause.name());
+            return safeResponseFactory.buildRefusal(assessment, cause);
         }
 
         String controlledPrompt = buildControlledPrompt(userSystemPrompt, relevantCases);
@@ -117,7 +129,7 @@ public class GroundingService {
         if (assessment.humanReviewRequired()) {
             validationMessage = "Esta matéria requer validação por profissional fiscal qualificado.";
         } else if (finalStatus == AnswerSupportStatus.PARTIALLY_SUPPORTED) {
-            validationMessage = "Algumas afirmações não foram completamente verificadas no contexto disponível.";
+            validationMessage = "Algumas afirmações da resposta não puderam ser confirmadas no conhecimento validado.";
         }
 
         return new GroundedAIResponse(
@@ -139,6 +151,33 @@ public class GroundingService {
                 aiResponse.outputTokens(),
                 aiResponse.durationMillis(),
                 foundations);
+    }
+
+    /**
+     * Motivo da resposta-limite (I3): sem candidatos relevantes é insuficiência de recuperação; com
+     * candidatos relevantes todos rejeitados pelo âmbito é inaplicabilidade (exclusão pela pergunta,
+     * contexto em falta ou falha técnica primeiro); com candidatos autorizados é insuficiência do
+     * conhecimento encontrado.
+     */
+    static SafeResponseFactory.LimitCause limitCause(List<RetrievedCase> relevanceKept,
+            FiscalScopeFilter.FilterOutcome scopeOutcome) {
+        if (relevanceKept.isEmpty()) {
+            return SafeResponseFactory.LimitCause.RETRIEVAL_INSUFFICIENT;
+        }
+        if (!scopeOutcome.kept().isEmpty()) {
+            return SafeResponseFactory.LimitCause.KNOWLEDGE_INSUFFICIENT;
+        }
+        var reasons = scopeOutcome.rejectedReasons();
+        if (reasons.containsKey(ScopeReason.TECHNICAL_FAILURE)) {
+            return SafeResponseFactory.LimitCause.APPLICABILITY_UNCONFIRMED;
+        }
+        if (reasons.containsKey(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION)) {
+            return SafeResponseFactory.LimitCause.EXCLUDED_BY_QUESTION;
+        }
+        if (reasons.containsKey(ScopeReason.APPLICABILITY_CONTEXT_MISSING)) {
+            return SafeResponseFactory.LimitCause.CONTEXT_MISSING;
+        }
+        return SafeResponseFactory.LimitCause.NOT_APPLICABLE;
     }
 
     /**

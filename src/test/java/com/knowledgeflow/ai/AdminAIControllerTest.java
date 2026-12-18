@@ -529,7 +529,9 @@ class AdminAIControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.projectedAnswer.targetVisibilityLevel").value("DEMO"))
                 .andExpect(jsonPath("$.projectedAnswer.visibleAnswerType").value("RESPOSTA_LIMITE"))
-                .andExpect(jsonPath("$.projectedAnswer.visibleLimitations").isNotEmpty());
+                .andExpect(jsonPath("$.projectedAnswer.visibleAnswer").isNotEmpty())
+                // I3: o motivo está no texto da resposta-limite; sem limitação genérica repetida.
+                .andExpect(jsonPath("$.projectedAnswer.visibleLimitations").isEmpty());
     }
 
     // --- M3: fontes documentais curadas na resposta ---

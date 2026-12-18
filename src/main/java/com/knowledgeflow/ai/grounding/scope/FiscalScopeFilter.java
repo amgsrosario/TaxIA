@@ -65,9 +65,16 @@ public class FiscalScopeFilter {
         return new FiscalScopeFilter(null, null, null, null, false);
     }
 
+    /** Candidatos mantidos e contagem dos motivos de rejeição (I3: motivo das respostas-limite). */
+    public record FilterOutcome(List<RetrievedCase> kept, Map<ScopeReason, Integer> rejectedReasons) {}
+
     public List<RetrievedCase> filter(String question, List<RetrievedCase> candidates) {
+        return filterDetailed(question, candidates).kept();
+    }
+
+    public FilterOutcome filterDetailed(String question, List<RetrievedCase> candidates) {
         if (!enabled || candidates == null || candidates.isEmpty()) {
-            return candidates == null ? List.of() : candidates;
+            return new FilterOutcome(candidates == null ? List.of() : candidates, Map.of());
         }
 
         Set<UUID> qaIds = new LinkedHashSet<>();
@@ -95,6 +102,7 @@ public class FiscalScopeFilter {
 
         List<RetrievedCase> kept = new ArrayList<>(candidates.size());
         Map<ScopeReason, Integer> counts = new EnumMap<>(ScopeReason.class);
+        Map<ScopeReason, Integer> rejected = new EnumMap<>(ScopeReason.class);
         for (RetrievedCase candidate : candidates) {
             CandidateScope candidateScope = candidate.sourceQaId() == null
                     ? null : candidateScopes.get(candidate.sourceQaId());
@@ -117,12 +125,14 @@ public class FiscalScopeFilter {
             }
             if (decision.allowed()) {
                 kept.add(candidate);
+            } else {
+                rejected.merge(decision.reason(), 1, Integer::sum);
             }
         }
 
         log.info("Scope gate: received={}, kept={}, rejected={}, reasons={}, dictionary={}, applicabilityVocabulary={}",
                 candidates.size(), kept.size(), candidates.size() - kept.size(), counts,
                 FiscalScopeClassifier.DICTIONARY_VERSION, ApplicabilityMarkerDetector.VOCABULARY_VERSION);
-        return List.copyOf(kept);
+        return new FilterOutcome(List.copyOf(kept), java.util.Collections.unmodifiableMap(rejected));
     }
 }
