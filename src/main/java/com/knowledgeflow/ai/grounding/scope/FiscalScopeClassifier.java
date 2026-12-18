@@ -214,14 +214,17 @@ public class FiscalScopeClassifier {
                         String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
                         String window = String.join(" ",
                                 java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
-                        if (DOUBT_BEFORE.matcher(window).find()) continue;
+                        // Princípio conservador comum às duas excepções (dúvida e pergunta directa): só se
+                        // aplicam se a frase não nomear outro imposto, em qualquer posição. Havendo outro
+                        // imposto, a negação é contraste e prevalece a exclusão (efeito: resposta-limite).
+                        boolean contrast = mentionsOtherDomain(wholeSentence, e.getKey());
+                        if (!contrast && DOUBT_BEFORE.matcher(window).find()) continue;
                         // Pergunta directa ("Não é IRC?", "E não é IRC neste caso?", "Então não IRC?") não é
                         // exclusão, salvo se a mesma frase nomear outro imposto, antes ou depois: aí é
                         // contraste ("IRS e não IRC?", "Não IRC, apenas IRS, qual o prazo?"). Na dúvida
                         // prevalece a exclusão, cujo efeito é uma resposta-limite e não o uso de conhecimento
                         // do imposto excluído.
-                        if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
-                                && !mentionsOtherDomain(wholeSentence, e.getKey())) continue;
+                        if (!contrast && interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()) continue;
                         excluded.add(e.getKey());
                         chained(clause.substring(m.end()), excluded);
                     }

@@ -101,6 +101,9 @@ class DomainExclusionTest {
             "Não IRC, apenas IRS, qual o prazo?",
             "Não é IRC, é IRS, certo?",
             "Porque não é IRC e sim IRS?",
+            "Qual o prazo em IRS e não IRC?",
+            "Quais os prazos do IRS e não do IRC?",
+            "Ou seja, IRS e não IRC?",
     })
     void contrastiveExclusionInsideAQuestionIsStillExclusion(String question) {
         FiscalScope query = classifier.classify(question);
