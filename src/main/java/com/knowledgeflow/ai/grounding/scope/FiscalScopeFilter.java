@@ -83,6 +83,8 @@ public class FiscalScopeFilter {
                 queryScope = classifier.classify(question);
                 queryMarkers = detector.detect(question, queryScope);
                 affirmedMarkers = detector.detectAffirmed(question, queryScope);
+                com.knowledgeflow.ai.transcript.GroundingTrace.fact("queryScope", String.valueOf(queryScope));
+                com.knowledgeflow.ai.transcript.GroundingTrace.fact("queryMarkers", String.valueOf(queryMarkers));
                 candidateScopes = loader.load(qaIds);
             } catch (RuntimeException e) {
                 technicalFailure = true;
@@ -105,6 +107,8 @@ public class FiscalScopeFilter {
                 decision = gate.decide(queryScope, queryMarkers, affirmedMarkers, candidateScope);
             }
             counts.merge(decision.reason(), 1, Integer::sum);
+            com.knowledgeflow.ai.transcript.GroundingTrace.decision(candidate.sourceQaId(), candidate.title(),
+                    candidate.similarity(), "scope", (decision.allowed() ? "ALLOWED:" : "REJECTED:") + decision.reason());
             if (log.isDebugEnabled()) {
                 log.debug("Scope gate candidate: sourceQaId={}, score={}, allowed={}, reason={}, query={}, "
                                 + "queryMarkers={}, candidate={}",

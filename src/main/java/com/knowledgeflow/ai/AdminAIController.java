@@ -37,6 +37,7 @@ public class AdminAIController {
     private final VisibilityLevelResolver visibilityLevelResolver;
     private final CuratedSourceResolver curatedSourceResolver;
     private final FoundationGovernanceResolver foundationGovernanceResolver;
+    private final com.knowledgeflow.ai.transcript.DemoTranscriptRecorder transcriptRecorder;
 
     public AdminAIController(GroundingService groundingService, RagSearchService ragSearchService,
             AuthenticatedUserContext authenticatedUserContext,
@@ -45,7 +46,8 @@ public class AdminAIController {
             AnswerProjectionService answerProjectionService,
             VisibilityLevelResolver visibilityLevelResolver,
             CuratedSourceResolver curatedSourceResolver,
-            FoundationGovernanceResolver foundationGovernanceResolver) {
+            FoundationGovernanceResolver foundationGovernanceResolver,
+            com.knowledgeflow.ai.transcript.DemoTranscriptRecorder transcriptRecorder) {
         this.groundingService = groundingService;
         this.ragSearchService = ragSearchService;
         this.authenticatedUserContext = authenticatedUserContext;
@@ -55,6 +57,7 @@ public class AdminAIController {
         this.visibilityLevelResolver = visibilityLevelResolver;
         this.curatedSourceResolver = curatedSourceResolver;
         this.foundationGovernanceResolver = foundationGovernanceResolver;
+        this.transcriptRecorder = transcriptRecorder;
     }
 
     @PostMapping("/ask")
@@ -62,12 +65,13 @@ public class AdminAIController {
     public ResponseEntity<AskResponse> ask(@Valid @RequestBody AskRequest request) {
         // Lente de projecção resolvida centralmente (D8); admin → INTERNAL (diagnóstico
         // moderado). A autorização mantém-se no @PreAuthorize; aqui só se escolhe a vista.
-        PipelineResult result = runPipeline(
+        PipelineResult result = runPipeline("/ask",
                 request.question(), request.systemPrompt(), visibilityLevelResolver.resolveForAdminAsk());
 
-        return ResponseEntity.ok(
-                AskResponse.from(result.grounded(), result.documentedAnswer(), result.projectedAnswer(),
-                        result.governance()));
+        AskResponse response = AskResponse.from(result.grounded(), result.documentedAnswer(), result.projectedAnswer(),
+                result.governance());
+        transcriptRecorder.record("/ask", request.question(), result.grounded(), result.projectedAnswer(), response.answer());
+        return ResponseEntity.ok(response);
     }
 
     /**
@@ -79,10 +83,22 @@ public class AdminAIController {
     @PostMapping("/demo/ask")
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<DemoAskResponse> demoAsk(@Valid @RequestBody DemoAskRequest request) {
-        PipelineResult result = runPipeline(
+        PipelineResult result = runPipeline("/demo/ask",
                 request.question(), null, visibilityLevelResolver.resolveForDemo());
 
+        transcriptRecorder.record("/demo/ask", request.question(), result.grounded(), result.projectedAnswer(), null);
         return ResponseEntity.ok(new DemoAskResponse(result.projectedAnswer()));
+    }
+
+    private PipelineResult runPipeline(String endpoint, String question, String systemPrompt,
+            VisibilityLevel targetVisibility) {
+        transcriptRecorder.begin();
+        try {
+            return runPipeline(question, systemPrompt, targetVisibility);
+        } catch (RuntimeException e) {
+            transcriptRecorder.recordFailure(endpoint, question, e);
+            throw e;
+        }
     }
 
     private PipelineResult runPipeline(String question, String systemPrompt, VisibilityLevel targetVisibility) {

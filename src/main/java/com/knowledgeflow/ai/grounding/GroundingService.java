@@ -62,6 +62,8 @@ public class GroundingService {
         List<RetrievedCase> relevantCases = scopeFilter.filter(question, filterByRelevance(retrievedCases));
 
         ContextSufficiencyAssessment assessment = evaluator.evaluate(relevantCases, question);
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("assessmentStatus", assessment.status().name());
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("relevanceThreshold", props.minimumRelevanceScore());
         log.debug("Context assessment: status={}, fragments={}, sources={}",
                 assessment.status(), assessment.fragmentCount(), assessment.distinctSourceCount());
 
@@ -77,6 +79,9 @@ public class GroundingService {
                 ? validator.validate(aiResponse.content(), relevantCases)
                 : GroundingValidationResult.noClaimsDetected();
 
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("validatorClaims", validation.allClaims().size());
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("validatorUnsupported", validation.unsupportedClaims().size());
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("validatorRejected", validation.rejected());
         log.debug("Grounding validation: claims={}, unsupported={}, rejected={}",
                 validation.allClaims().size(), validation.unsupportedClaims().size(), validation.rejected());
 
@@ -149,6 +154,10 @@ public class GroundingService {
         List<RetrievedCase> kept = retrievedCases.stream()
                 .filter(c -> Double.isFinite(c.similarity()) && c.similarity() >= threshold)
                 .toList();
+        for (RetrievedCase c : retrievedCases) {
+            com.knowledgeflow.ai.transcript.GroundingTrace.decision(c.sourceQaId(), c.title(), c.similarity(), "relevance",
+                    kept.contains(c) ? "KEPT" : "BELOW_THRESHOLD");
+        }
         log.info("Relevance filter: retrieved={}, kept={}, discarded={}, threshold={}, topScore={}",
                 retrievedCases.size(), kept.size(), retrievedCases.size() - kept.size(), threshold,
                 retrievedCases.get(0).similarity());

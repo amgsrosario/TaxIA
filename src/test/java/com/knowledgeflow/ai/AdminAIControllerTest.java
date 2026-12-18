@@ -81,7 +81,8 @@ class AdminAIControllerTest {
         // e não consultam a base, pelo que os testes anteriores mantêm o comportamento.
         var controller = new AdminAIController(groundingService, ragSearchService, authenticatedUserContext,
                 metrics, documentedTaxiaAnswerMapper, answerProjectionService, visibilityLevelResolver,
-                new CuratedSourceResolver(sourceRepository), new FoundationGovernanceResolver(qaRepository));
+                new CuratedSourceResolver(sourceRepository), new FoundationGovernanceResolver(qaRepository),
+                new com.knowledgeflow.ai.transcript.DemoTranscriptRecorder(false, "", null, new com.fasterxml.jackson.databind.ObjectMapper()));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

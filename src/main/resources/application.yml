@@ -46,6 +46,11 @@ springdoc:
     path: /swagger-ui.html
 
 knowledgeflow:
+  # KF-DEMO-PARCEIRO I4: registo local de perguntas e respostas, só no ambiente isolado de demonstração.
+  demo:
+    transcript:
+      enabled: ${KNOWLEDGEFLOW_DEMO_TRANSCRIPT_ENABLED:false}
+      path: ${KNOWLEDGEFLOW_DEMO_TRANSCRIPT_PATH:}
   security:
     jwt:
       issuer: ${KNOWLEDGEFLOW_JWT_ISSUER:knowledgeflow-backend}
