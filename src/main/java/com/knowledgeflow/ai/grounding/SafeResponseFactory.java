@@ -30,7 +30,11 @@ public class SafeResponseFactory {
         /** Não foi possível confirmar a aplicabilidade do conhecimento encontrado (falha técnica). */
         APPLICABILITY_UNCONFIRMED,
         /** Conhecimento encontrado e aplicável, mas insuficiente para responder com fundamento. */
-        KNOWLEDGE_INSUFFICIENT
+        KNOWLEDGE_INSUFFICIENT,
+        /** I2: a classificação não encontrou, no conhecimento autorizado, nada que responda à pergunta. */
+        NOT_RESPONSIVE,
+        /** I2: a classificação falhou ou ficou fora do protocolo. */
+        SELECTION_FAILED
     }
 
     static final String RETRIEVAL_INSUFFICIENT_ANSWER =
@@ -61,6 +65,13 @@ public class SafeResponseFactory {
 
     static final String KNOWLEDGE_INSUFFICIENT_ANSWER =
             "O conhecimento validado encontrado não é suficiente para responder com fundamento a esta pergunta.";
+
+    static final String NOT_RESPONSIVE_ANSWER =
+            "O conhecimento validado encontrado não responde a esta pergunta.";
+
+    static final String SELECTION_FAILED_ANSWER =
+            "Não foi possível identificar, no conhecimento validado encontrado, o que responde a esta pergunta; "
+            + "por segurança, não é apresentada resposta.";
 
     static final String REJECTED_ANSWER =
             "A resposta preparada continha afirmações (taxas, artigos, prazos ou valores) que não foi possível "
@@ -109,7 +120,37 @@ public class SafeResponseFactory {
             case MIXED_INAPPLICABILITY -> MIXED_INAPPLICABILITY_ANSWER;
             case APPLICABILITY_UNCONFIRMED -> APPLICABILITY_UNCONFIRMED_ANSWER;
             case KNOWLEDGE_INSUFFICIENT -> KNOWLEDGE_INSUFFICIENT_ANSWER;
+            case NOT_RESPONSIVE -> NOT_RESPONSIVE_ANSWER;
+            case SELECTION_FAILED -> SELECTION_FAILED_ANSWER;
         };
+    }
+
+    /**
+     * I2: resposta-limite depois da classificação pelo modelo (sem unidade pertinente, inaplicável ou fora do
+     * protocolo). Regista o consumo da chamada, quando houve; nenhum texto do modelo é publicado.
+     */
+    public GroundedAIResponse buildSelectionLimit(ContextSufficiencyAssessment assessment, LimitCause cause,
+            AIResponse aiResponse) {
+        boolean humanReview = assessment.humanReviewRequired();
+        return new GroundedAIResponse(
+                answerFor(cause),
+                AnswerSupportStatus.INSUFFICIENT_CONTEXT,
+                assessment.reason(),
+                List.of(),
+                assessment.missingElements(),
+                List.of(),
+                humanReview,
+                humanReview ? HIGH_RISK_MESSAGE : null,
+                aiResponse != null,
+                false,
+                null,
+                0,
+                aiResponse != null ? aiResponse.provider() : "none",
+                aiResponse != null ? aiResponse.modelUsed() : "none",
+                aiResponse != null ? aiResponse.inputTokens() : 0,
+                aiResponse != null ? aiResponse.outputTokens() : 0,
+                aiResponse != null ? aiResponse.durationMillis() : 0L,
+                List.of());
     }
 
     public GroundedAIResponse buildRejected(

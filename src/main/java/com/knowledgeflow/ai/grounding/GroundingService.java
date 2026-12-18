@@ -44,6 +44,8 @@ public class GroundingService {
     private final AIService aiService;
     private final GroundingProperties props;
     private final FiscalScopeFilter scopeFilter;
+    private final GovernedComposer composer;
+    private final CompositionProperties composition;
 
     public GroundingService(
             ContextSufficiencyEvaluator evaluator,
@@ -52,18 +54,43 @@ public class GroundingService {
             AIService aiService,
             GroundingProperties props,
             FiscalScopeFilter scopeFilter) {
+        this(evaluator, validator, safeResponseFactory, aiService, props, scopeFilter, null,
+                CompositionProperties.legacy());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GroundingService(
+            ContextSufficiencyEvaluator evaluator,
+            AnswerGroundingValidator validator,
+            SafeResponseFactory safeResponseFactory,
+            AIService aiService,
+            GroundingProperties props,
+            FiscalScopeFilter scopeFilter,
+            GovernedComposer composer,
+            CompositionProperties composition) {
         this.evaluator = evaluator;
         this.validator = validator;
         this.safeResponseFactory = safeResponseFactory;
         this.aiService = aiService;
         this.props = props;
         this.scopeFilter = scopeFilter;
+        this.composer = composer;
+        this.composition = composition == null ? CompositionProperties.legacy() : composition;
+        if (this.composition.governed() && composer == null) {
+            throw new IllegalStateException("Composição governada sem compositor");
+        }
+        log.info("Grounding composition mode: {}", this.composition.governed() ? "governed" : "legacy");
     }
 
     public GroundedAIResponse process(
             String question,
             String userSystemPrompt,
             List<RetrievedCase> retrievedCases) {
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("compositionMode",
+                composition.governed() ? "governed" : "legacy");
+        if (composition.governed()) {
+            return processGoverned(question, retrievedCases);
+        }
 
         // Só os candidatos relevantes e sem contradição de âmbito (M4-SCOPE) seguem para a
         // avaliação, o prompt, o validador e as fontes.
@@ -206,10 +233,130 @@ public class GroundingService {
      * rejeitados. A ordem do RAG é preservada; o topK e o cálculo da similaridade não mudam.
      */
     private List<RetrievedCase> filterByRelevance(List<RetrievedCase> retrievedCases) {
+        return filterByRelevance(retrievedCases, props.minimumRelevanceScore());
+    }
+
+    // --- KF-DEMO-PARCEIRO I2: composição governada ---
+
+    private GroundedAIResponse processGoverned(String question, List<RetrievedCase> retrievedCases) {
+        double floor = composition.minimumScore() != null ? composition.minimumScore() : props.minimumRelevanceScore();
+        List<RetrievedCase> relevanceKept = filterByRelevance(retrievedCases, floor);
+        FiscalScopeFilter.FilterOutcome scopeOutcome = scopeFilter.filterDetailed(question, relevanceKept);
+        // Só Q&A validadas (com Q&A de origem e conteúdo) podem ser publicadas como unidades.
+        List<RetrievedCase> authorised = scopeOutcome.kept().stream()
+                .filter(c -> c.sourceQaId() != null && c.content() != null && !c.content().isBlank())
+                .toList();
+
+        GroundingProperties floorProps = new GroundingProperties(props.enabled(), props.minimumFragments(),
+                props.minimumDistinctSources(), floor, props.rejectUnsupportedSensitiveClaims(),
+                props.skipProviderWhenContextInsufficient());
+        ContextSufficiencyAssessment assessment = new ContextSufficiencyEvaluator(floorProps).evaluate(authorised, question);
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("assessmentStatus", assessment.status().name());
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("relevanceThreshold", floor);
+        if (!assessment.isSufficient() || authorised.isEmpty()) {
+            SafeResponseFactory.LimitCause cause = authorised.isEmpty() && !scopeOutcome.kept().isEmpty()
+                    ? SafeResponseFactory.LimitCause.KNOWLEDGE_INSUFFICIENT
+                    : limitCause(relevanceKept, scopeOutcome);
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", cause.name());
+            return safeResponseFactory.buildRefusal(assessment, cause);
+        }
+
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("sentToModel", authorised.stream()
+                .map(c -> {
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("sourceQaId", c.sourceQaId().toString());
+                    m.put("unitVersion", c.unitVersion());
+                    m.put("title", c.title());
+                    m.put("similarity", c.similarity());
+                    m.put("contentSha256", com.knowledgeflow.ai.transcript.DemoTranscriptRecorder.sha256(c.content()));
+                    m.put("shortAnswerSha256", com.knowledgeflow.ai.transcript.DemoTranscriptRecorder.sha256(
+                            c.shortAnswer() == null ? "" : c.shortAnswer()));
+                    return m;
+                })
+                .toList());
+
+        AIResponse aiResponse;
+        try {
+            aiResponse = aiService.complete(new AIRequest(GovernedComposer.SYSTEM_PROMPT,
+                    GovernedComposer.userPrompt(question, authorised)));
+        } catch (RuntimeException e) {
+            log.warn("Governed selection unavailable: {}", e.getClass().getSimpleName());
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", "SELECTION_FAILED");
+            return safeResponseFactory.buildSelectionLimit(assessment, SafeResponseFactory.LimitCause.SELECTION_FAILED, null);
+        }
+
+        GovernedComposer.Selection selection = composer.parse(aiResponse.content(), authorised.size(), question);
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("selection", selection);
+        if (selection.protocolError() != null) {
+            log.warn("Governed selection outside protocol: {}", selection.protocolError());
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", "SELECTION_FAILED");
+            return safeResponseFactory.buildSelectionLimit(assessment, SafeResponseFactory.LimitCause.SELECTION_FAILED,
+                    aiResponse);
+        }
+
+        List<RetrievedCase> published = new java.util.ArrayList<>();
+        java.util.Map<RetrievedCase, Boolean> divergence = new java.util.HashMap<>();
+        boolean anyInapplicable = false;
+        for (int i = 0; i < authorised.size(); i++) {
+            String id = GovernedComposer.unitId(i);
+            GovernedComposer.UnitClassification uc = selection.units().stream()
+                    .filter(u -> u.id().equals(id)).findFirst().orElseThrow();
+            RetrievedCase c = authorised.get(i);
+            com.knowledgeflow.ai.transcript.GroundingTrace.decision(c.sourceQaId(), c.title(), c.similarity(),
+                    "selection", uc.classification().name() + (uc.fieldsDiverge() ? ":FIELDS_DIVERGE" : ""));
+            if (uc.classification() == GovernedComposer.Classification.PERTINENTE) {
+                published.add(c);
+                divergence.put(c, uc.fieldsDiverge());
+            } else if (uc.classification() == GovernedComposer.Classification.INAPLICAVEL) {
+                anyInapplicable = true;
+            }
+        }
+        if (published.isEmpty()) {
+            SafeResponseFactory.LimitCause cause = anyInapplicable
+                    ? SafeResponseFactory.LimitCause.NOT_APPLICABLE
+                    : SafeResponseFactory.LimitCause.NOT_RESPONSIVE;
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("limitCause", cause.name());
+            return safeResponseFactory.buildSelectionLimit(assessment, cause, aiResponse);
+        }
+
+        String body = GovernedComposer.compose(published, divergence, selection.notCovered(), selection.concreteSituation());
+        AnswerSupportStatus status = assessment.status() == AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
+                ? AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
+                : selection.notCovered().isEmpty() ? AnswerSupportStatus.SUPPORTED : AnswerSupportStatus.PARTIALLY_SUPPORTED;
+        boolean humanReview = assessment.humanReviewRequired();
+        // As fontes e os fundamentos são exclusivamente as unidades publicadas.
+        List<AnswerSource> sources = published.stream()
+                .map(c -> new AnswerSource(c.title(), c.title(), c.similarity(), c.sourceQaId()))
+                .toList();
+        List<GroundingFoundation> foundations = published.stream()
+                .map(c -> new GroundingFoundation(c.sourceQaId(), c.title()))
+                .toList();
+        return new GroundedAIResponse(
+                body,
+                status,
+                "Composição governada: %d unidade(s) validada(s) publicada(s) de %d autorizada(s)."
+                        .formatted(published.size(), authorised.size()),
+                sources,
+                selection.notCovered(),
+                List.of(),
+                humanReview,
+                humanReview ? SafeResponseFactory.HIGH_RISK_MESSAGE : null,
+                true,
+                false,
+                null,
+                0,
+                aiResponse.provider(),
+                aiResponse.modelUsed(),
+                aiResponse.inputTokens(),
+                aiResponse.outputTokens(),
+                aiResponse.durationMillis(),
+                foundations);
+    }
+
+    private List<RetrievedCase> filterByRelevance(List<RetrievedCase> retrievedCases, double threshold) {
         if (retrievedCases == null || retrievedCases.isEmpty()) {
             return List.of();
         }
-        double threshold = props.minimumRelevanceScore();
         List<RetrievedCase> kept = retrievedCases.stream()
                 .filter(c -> Double.isFinite(c.similarity()) && c.similarity() >= threshold)
                 .toList();
