@@ -77,6 +77,8 @@ public class GovernedComposer {
     static final String NOT_COVERED_HEADING = "**Partes da pergunta que esta resposta não abrange:**";
     static final String SUMMARY_LABEL = "*Síntese validada*";
     static final String DEVELOPMENT_LABEL = "*Desenvolvimento validado*";
+    static final String UNDISPLAYED_GAP_NOTICE = "_Foi identificada uma parte da pergunta que esta resposta "
+            + "não abrange; não é reproduzida por não corresponder literalmente à pergunta._";
     static final String NO_SUMMARY = "_Sem síntese registada._";
     static final String SEPARATOR = "---";
 
@@ -178,7 +180,7 @@ public class GovernedComposer {
     }
 
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+");
-    private static final int MIN_EXCERPT_WORDS = 2;
+    private static final int MIN_EXCERPT_WORDS = 1;
 
     /**
      * Uma indicação de matéria não abrangida só é aceite se for um excerto contínuo da própria pergunta
@@ -208,6 +210,15 @@ public class GovernedComposer {
     /** Texto publicado: as unidades pertinentes completas e as linhas fixas aplicáveis. */
     public static String compose(List<RetrievedCase> published, Map<RetrievedCase, Boolean> divergence,
             List<String> notCovered, boolean concreteSituation) {
+        return compose(published, divergence, notCovered, false, concreteSituation);
+    }
+
+    /**
+     * @param undisplayedGap o modelo indicou uma parte não abrangida que não pôde ser reproduzida como
+     *     excerto literal: a lacuna é assinalada por linha fixa, nunca descartada em silêncio
+     */
+    public static String compose(List<RetrievedCase> published, Map<RetrievedCase, Boolean> divergence,
+            List<String> notCovered, boolean undisplayedGap, boolean concreteSituation) {
         List<String> blocks = new ArrayList<>();
         for (RetrievedCase u : published) {
             List<String> parts = new ArrayList<>();
@@ -230,6 +241,7 @@ public class GovernedComposer {
             sb.append("\n\n").append(NOT_COVERED_HEADING);
             notCovered.forEach(n -> sb.append("\n- «").append(n).append("»"));
         }
+        if (undisplayedGap) sb.append("\n\n").append(UNDISPLAYED_GAP_NOTICE);
         if (concreteSituation) sb.append("\n\n").append(CONCRETE_SITUATION_NOTICE);
         sb.append("\n\n").append(SELECTION_NOTICE);
         return sb.toString();

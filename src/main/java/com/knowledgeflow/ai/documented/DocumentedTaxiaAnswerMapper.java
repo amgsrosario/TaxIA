@@ -70,7 +70,7 @@ public class DocumentedTaxiaAnswerMapper {
      * @return resposta documentada equivalente
      */
     public DocumentedTaxiaAnswer fromGroundedResponse(String question, GroundedAIResponse grounded) {
-        return build(question, grounded, mapSources(grounded.sources(), grounded.supportStatus()),
+        return build(question, grounded, mapSources(grounded.sources(), sourcesStatus(grounded)),
                 FoundationGovernance.notAssessed());
     }
 
@@ -81,7 +81,7 @@ public class DocumentedTaxiaAnswerMapper {
      */
     public DocumentedTaxiaAnswer fromGroundedResponse(
             String question, GroundedAIResponse grounded, List<ResolvedAnswerSource> resolvedSources) {
-        return build(question, grounded, mapResolvedSources(resolvedSources, grounded.supportStatus()),
+        return build(question, grounded, mapResolvedSources(resolvedSources, sourcesStatus(grounded)),
                 FoundationGovernance.notAssessed());
     }
 
@@ -94,7 +94,7 @@ public class DocumentedTaxiaAnswerMapper {
             FoundationGovernance governance) {
         java.util.Objects.requireNonNull(governance, "governance is required (M4B)");
         // CRITICAL (ADR-007): as fontes ficam como enquadramento — não sustentam uma conclusão exposta.
-        AnswerSupportStatus sourcesStatus = suppressesGeneratedAnswer(governance) ? null : grounded.supportStatus();
+        AnswerSupportStatus sourcesStatus = suppressesGeneratedAnswer(governance) ? null : sourcesStatus(grounded);
         return build(question, grounded, mapResolvedSources(resolvedSources, sourcesStatus), governance);
     }
 
@@ -144,6 +144,14 @@ public class DocumentedTaxiaAnswerMapper {
                 decision.warnings(),
                 decision.nextSteps(),
                 internalDiagnostics);
+    }
+
+    /**
+     * I2: na composição literal as fontes são a informação reproduzida, não suporte de uma conclusão;
+     * a selecção automática não demonstra esse suporte, pelo que nunca são marcadas como tal.
+     */
+    private static AnswerSupportStatus sourcesStatus(GroundedAIResponse grounded) {
+        return grounded.literalComposition() ? null : grounded.supportStatus();
     }
 
     static final String LITERAL_COMPOSITION_CONFIDENCE =

@@ -255,6 +255,22 @@ class DocumentedTaxiaAnswerMapperTest {
     }
 
     @Test
+    void literalCompositionSourcesNeverSupportAConclusion() {
+        var src = new AnswerSource("IVA — Regime Geral", "CIVA art. 18.º", 0.9);
+        GroundedAIResponse g = new GroundedAIResponse(
+                "Unidade reproduzida.", AnswerSupportStatus.SUPPORTED, "Composição governada", List.of(src),
+                List.of(), List.of(), false, null, true, false, null, 0, "stub", "stub", 0, 0, 0L, List.of(), true);
+
+        assertThat(mapper.fromGroundedResponse("P?", g).sources()).isNotEmpty()
+                .allMatch(e -> !e.supportsConclusion());
+        assertThat(mapper.fromGroundedResponse("P?", g, officialSources(qaSource())).sources()).isNotEmpty()
+                .allMatch(e -> !e.supportsConclusion());
+        assertThat(mapper.fromGroundedResponse("P?", g, officialSources(qaSource()),
+                com.knowledgeflow.ai.documented.FoundationGovernance.notAssessed()).sources())
+                .allMatch(e -> !e.supportsConclusion());
+    }
+
+    @Test
     void literalCompositionWithIdentifiedGapIsPartial() {
         DocumentedTaxiaAnswer answer = mapper.fromGroundedResponse("P?",
                 literal(AnswerSupportStatus.PARTIALLY_SUPPORTED, List.of("conservar os livros")));

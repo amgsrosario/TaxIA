@@ -326,13 +326,19 @@ public class GroundingService {
             return safeResponseFactory.buildSelectionLimit(assessment, cause, aiResponse);
         }
 
-        String body = GovernedComposer.compose(published, divergence, selection.notCovered(), selection.concreteSituation());
+        // Uma lacuna indicada pelo modelo nunca se perde: se não puder ser reproduzida como excerto
+        // literal, é assinalada por linha fixa e conta como limitação identificada.
+        boolean undisplayedGap = !selection.notCoveredDropped().isEmpty();
+        List<String> missing = new java.util.ArrayList<>(selection.notCovered());
+        if (undisplayedGap) missing.add(GovernedComposer.UNDISPLAYED_GAP_NOTICE.replace("_", ""));
+        String body = GovernedComposer.compose(published, divergence, selection.notCovered(), undisplayedGap,
+                selection.concreteSituation());
         // Suporte parcial só quando foi identificada uma parte da pergunta não abrangida (limitação
         // material). Sem essa identificação o estado é SUPPORTED, mas a resposta é marcada como composição
         // literal: a projecção não declara suficiência nem cobertura integral, que não estão demonstradas.
         AnswerSupportStatus status = assessment.status() == AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
                 ? AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
-                : selection.notCovered().isEmpty() ? AnswerSupportStatus.SUPPORTED : AnswerSupportStatus.PARTIALLY_SUPPORTED;
+                : missing.isEmpty() ? AnswerSupportStatus.SUPPORTED : AnswerSupportStatus.PARTIALLY_SUPPORTED;
         boolean humanReview = assessment.humanReviewRequired();
         // As fontes e os fundamentos são exclusivamente as unidades publicadas.
         List<AnswerSource> sources = published.stream()
@@ -347,7 +353,7 @@ public class GroundingService {
                 "Composição governada: %d unidade(s) validada(s) publicada(s) de %d autorizada(s)."
                         .formatted(published.size(), authorised.size()),
                 sources,
-                selection.notCovered(),
+                List.copyOf(missing),
                 List.of(),
                 humanReview,
                 humanReview ? SafeResponseFactory.HIGH_RISK_MESSAGE : null,
