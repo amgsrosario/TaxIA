@@ -85,6 +85,18 @@ public class GroundingService {
         }
 
         String controlledPrompt = buildControlledPrompt(userSystemPrompt, relevantCases);
+        // I4: o que foi efectivamente enviado ao modelo, com o resumo do conteúdo no momento do envio.
+        com.knowledgeflow.ai.transcript.GroundingTrace.fact("sentToModel", relevantCases.stream()
+                .map(c -> {
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("sourceQaId", c.sourceQaId() == null ? null : c.sourceQaId().toString());
+                    m.put("title", c.title());
+                    m.put("similarity", c.similarity());
+                    m.put("contentSha256", com.knowledgeflow.ai.transcript.DemoTranscriptRecorder.sha256(
+                            c.content() == null ? "" : c.content()));
+                    return m;
+                })
+                .toList());
         AIResponse aiResponse = aiService.complete(new AIRequest(controlledPrompt, question));
 
         GroundingValidationResult validation = props.enabled()
@@ -171,11 +183,19 @@ public class GroundingService {
         if (reasons.containsKey(ScopeReason.TECHNICAL_FAILURE)) {
             return SafeResponseFactory.LimitCause.APPLICABILITY_UNCONFIRMED;
         }
-        if (reasons.containsKey(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION)) {
+        // Um motivo específico só quando todas as rejeições o partilham; motivos diferentes não
+        // permitem afirmar nenhum deles sobre todo o conhecimento encontrado.
+        boolean onlyExcluded = reasons.keySet().equals(java.util.Set.of(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION));
+        boolean onlyContextMissing = reasons.keySet().equals(java.util.Set.of(ScopeReason.APPLICABILITY_CONTEXT_MISSING));
+        if (onlyExcluded) {
             return SafeResponseFactory.LimitCause.EXCLUDED_BY_QUESTION;
         }
-        if (reasons.containsKey(ScopeReason.APPLICABILITY_CONTEXT_MISSING)) {
+        if (onlyContextMissing) {
             return SafeResponseFactory.LimitCause.CONTEXT_MISSING;
+        }
+        if (reasons.containsKey(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION)
+                || reasons.containsKey(ScopeReason.APPLICABILITY_CONTEXT_MISSING)) {
+            return SafeResponseFactory.LimitCause.MIXED_INAPPLICABILITY;
         }
         return SafeResponseFactory.LimitCause.NOT_APPLICABLE;
     }

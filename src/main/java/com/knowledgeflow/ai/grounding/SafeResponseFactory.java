@@ -25,6 +25,8 @@ public class SafeResponseFactory {
         NOT_APPLICABLE,
         /** Conhecimento encontrado que só se aplica com condições que a pergunta não indica. */
         CONTEXT_MISSING,
+        /** Conhecimento encontrado rejeitado por motivos diferentes (por exemplo, um excluído e outro sem contexto). */
+        MIXED_INAPPLICABILITY,
         /** Não foi possível confirmar a aplicabilidade do conhecimento encontrado (falha técnica). */
         APPLICABILITY_UNCONFIRMED,
         /** Conhecimento encontrado e aplicável, mas insuficiente para responder com fundamento. */
@@ -38,8 +40,7 @@ public class SafeResponseFactory {
 
     static final String EXCLUDED_BY_QUESTION_ANSWER =
             "O conhecimento validado encontrado respeita a um imposto que a pergunta exclui expressamente, "
-            + "pelo que não é usado para lhe responder. Não foi encontrado outro conhecimento validado "
-            + "aplicável à questão colocada.";
+            + "pelo que não é usado para lhe responder.";
 
     static final String NOT_APPLICABLE_ANSWER =
             "O conhecimento validado encontrado não se aplica à situação descrita na pergunta, pelo que não é "
@@ -48,6 +49,11 @@ public class SafeResponseFactory {
     static final String CONTEXT_MISSING_ANSWER =
             "O conhecimento validado encontrado só se aplica verificadas condições que a pergunta não indica. "
             + "Descrever os elementos essenciais da situação pode permitir uma resposta fundamentada.";
+
+    static final String MIXED_INAPPLICABILITY_ANSWER =
+            "O conhecimento validado encontrado não é usado para responder: não se aplica à pergunta tal como "
+            + "está formulada ou depende de elementos que ela não indica. Descrever a situação com mais "
+            + "pormenor pode permitir uma resposta fundamentada.";
 
     static final String APPLICABILITY_UNCONFIRMED_ANSWER =
             "Não foi possível confirmar se o conhecimento validado encontrado se aplica a esta pergunta; por "
@@ -100,6 +106,7 @@ public class SafeResponseFactory {
             case EXCLUDED_BY_QUESTION -> EXCLUDED_BY_QUESTION_ANSWER;
             case NOT_APPLICABLE -> NOT_APPLICABLE_ANSWER;
             case CONTEXT_MISSING -> CONTEXT_MISSING_ANSWER;
+            case MIXED_INAPPLICABILITY -> MIXED_INAPPLICABILITY_ANSWER;
             case APPLICABILITY_UNCONFIRMED -> APPLICABILITY_UNCONFIRMED_ANSWER;
             case KNOWLEDGE_INSUFFICIENT -> KNOWLEDGE_INSUFFICIENT_ANSWER;
         };

@@ -115,6 +115,99 @@ class DemoTranscriptRecorderTest {
     }
 
     @Test
+    void existingFileAndDirectoryWithOpenPermissionsAreTightened() throws Exception {
+        Path dir = Files.createDirectory(tmp.resolve("aberto"));
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path file = Files.createFile(dir.resolve("t.jsonl"));
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        var recorder = new DemoTranscriptRecorder(true, file.toString(), mock(JdbcTemplate.class), mapper);
+
+        recorder.begin();
+        recorder.recordFailure("/demo/ask", "q", new IllegalStateException());
+
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file))).isEqualTo("rw-------");
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(dir))).isEqualTo("rwx------");
+    }
+
+    @Test
+    void symbolicLinkIsRefusedAndTheRequestFailsClosed() throws Exception {
+        Path target = Files.createFile(tmp.resolve("alvo.txt"));
+        Path link = Files.createSymbolicLink(tmp.resolve("t.jsonl"), target);
+        var recorder = new DemoTranscriptRecorder(true, link.toString(), mock(JdbcTemplate.class), mapper);
+
+        recorder.begin();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> recorder.recordFailure("/demo/ask", "q", new IllegalStateException()))
+                .isInstanceOf(DemoTranscriptRecorder.TranscriptWriteException.class);
+        assertThat(Files.size(target)).isZero();
+    }
+
+    @Test
+    void writeFailureFailsClosed() throws Exception {
+        Path dir = Files.createDirectory(tmp.resolve("ro"));
+        Path file = dir.resolve("t.jsonl");
+        Files.createDirectory(file); // um directório no lugar do ficheiro: a escrita falha
+        var recorder = new DemoTranscriptRecorder(true, file.toString(), mock(JdbcTemplate.class), mapper);
+
+        recorder.begin();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> recorder.recordFailure("/demo/ask", "q", new IllegalStateException()))
+                .isInstanceOf(DemoTranscriptRecorder.TranscriptWriteException.class);
+    }
+
+    @Test
+    void refusesToEnableWithProdProfile() {
+        var recorder = new DemoTranscriptRecorder(true, tmp.resolve("p.jsonl").toString(), null, mapper,
+                new String[] {"prod"});
+        assertThat(recorder.enabled()).isFalse();
+    }
+
+    @Test
+    void secretShapedTextIsRedacted() throws Exception {
+        Path file = tmp.resolve("s.jsonl");
+        var recorder = new DemoTranscriptRecorder(true, file.toString(), mock(JdbcTemplate.class), mapper);
+
+        recorder.begin();
+        recorder.recordFailure("/demo/ask",
+                "chave sk-ant-api03-ABCDEFGHIJKLMNOP e token eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.c2lnbmF0dXJlMTIz e Bearer abcdefghijklmnopqrstu",
+                new IllegalStateException());
+
+        String line = Files.readString(file);
+        assertThat(line).doesNotContain("sk-ant-api03", "eyJhbGciOiJIUzI1", "abcdefghijklmnopqrstu").contains("[OCULTADO]");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unitsSentToTheModelAreIdentifiedAndComparedWithTheCurrentContentEvenWhenRejected() throws Exception {
+        Path file = tmp.resolve("u.jsonl");
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        UUID qa = UUID.randomUUID();
+        when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class))).thenAnswer(inv -> {
+            RowMapper<Map<String, Object>> rm = inv.getArgument(1);
+            java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
+            when(rs.getString("id")).thenReturn(qa.toString());
+            when(rs.getInt("version")).thenReturn(11);
+            when(rs.getString("technical_answer")).thenReturn("texto técnico");
+            when(rs.getString("short_answer")).thenReturn("texto curto");
+            return List.of(rm.mapRow(rs, 0));
+        });
+        var recorder = new DemoTranscriptRecorder(true, file.toString(), jdbc, mapper);
+
+        recorder.begin();
+        GroundingTrace.decision(qa, "U", 0.9, "scope", "ALLOWED:NO_CONTRADICTION");
+        GroundingTrace.fact("sentToModel", List.of(Map.of("sourceQaId", qa.toString(),
+                "contentSha256", DemoTranscriptRecorder.sha256("texto técnico"))));
+        var rejected = new GroundedAIResponse("bloqueada", AnswerSupportStatus.REJECTED_UNSUPPORTED, "r",
+                List.of(), List.of(), List.of(), true, "m", true, true, "r", 1, "p", "m", 1, 1, 1L, List.of());
+        recorder.record("/demo/ask", "q", rejected, null, null);
+
+        JsonNode unit = mapper.readTree(Files.readAllLines(file).get(0)).at("/units/0");
+        assertThat(unit.get("sentToModel").asBoolean()).isTrue();
+        assertThat(unit.get("contentMatchesSent").asBoolean()).isTrue();
+        assertThat(unit.get("version").asInt()).isEqualTo(11);
+    }
+
+    @Test
     void enabledWithoutPathStaysDisabled() {
         assertThat(new DemoTranscriptRecorder(true, " ", null, mapper).enabled()).isFalse();
     }

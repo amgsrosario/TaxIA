@@ -44,6 +44,21 @@ class LimitAnswerCommunicationTest {
     }
 
     @Test
+    void mixedReasonsDoNotClaimASingleSpecificCause() {
+        var excludedAndMissing = new FilterOutcome(List.of(),
+                Map.of(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION, 1, ScopeReason.APPLICABILITY_CONTEXT_MISSING, 1));
+        var excludedAndMismatch = new FilterOutcome(List.of(),
+                Map.of(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION, 1, ScopeReason.DOMAIN_MISMATCH, 1));
+        var mismatchAndApplicability = new FilterOutcome(List.of(),
+                Map.of(ScopeReason.DOMAIN_MISMATCH, 1, ScopeReason.APPLICABILITY_EXCLUDED, 1));
+
+        assertThat(GroundingService.limitCause(List.of(CASE, CASE), excludedAndMissing)).isEqualTo(LimitCause.MIXED_INAPPLICABILITY);
+        assertThat(GroundingService.limitCause(List.of(CASE, CASE), excludedAndMismatch)).isEqualTo(LimitCause.MIXED_INAPPLICABILITY);
+        assertThat(GroundingService.limitCause(List.of(CASE, CASE), mismatchAndApplicability)).isEqualTo(LimitCause.NOT_APPLICABLE);
+        assertThat(SafeResponseFactory.answerFor(LimitCause.EXCLUDED_BY_QUESTION)).doesNotContain("outro conhecimento");
+    }
+
+    @Test
     void technicalFailurePrevailsOverOtherRejections() {
         var outcome = new FilterOutcome(List.of(),
                 Map.of(ScopeReason.DOMAIN_MISMATCH, 1, ScopeReason.TECHNICAL_FAILURE, 1));

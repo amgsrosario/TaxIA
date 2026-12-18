@@ -41,10 +41,18 @@ import org.springframework.stereotype.Component;
  * usadas com versão, data de actualização e resumo SHA-256 do conteúdo, a resposta do modelo, o estado
  * do validador e o consumo (fornecedor, modelo, tokens, duração).
  * <p>
- * Nunca regista cabeçalhos, credenciais, tokens de sessão nem configuração. Desligado por omissão
- * ({@code knowledgeflow.demo.transcript.enabled=false}); só o ambiente isolado de demonstração o liga.
- * Uma falha de escrita não altera a resposta: fica registada no log da aplicação com o identificador
- * de correlação, para a reconciliação no fim da sessão.
+ * Nunca regista cabeçalhos, credenciais, tokens de sessão nem configuração; o que o utilizador escrever
+ * com a forma de uma chave de API, de um token JWT ou de um cabeçalho Bearer é ocultado antes da escrita.
+ * Desligado por omissão ({@code knowledgeflow.demo.transcript.enabled=false}); recusa ligar-se com o perfil
+ * {@code prod} activo, e só o lançador do ambiente isolado de demonstração o liga.
+ * <p>
+ * Protecção: em cada escrita, o directório e o ficheiro não podem ser ligações simbólicas e as permissões
+ * são repostas em 700/600. Preservação: a escrita falhada é <b>fail-closed</b> — o pedido termina em erro
+ * e a resposta não é apresentada sem registo.
+ * <p>
+ * Rastreabilidade: o resumo SHA-256 do conteúdo enviado ao modelo é tirado no momento do envio
+ * ({@code facts.sentToModel}); a versão e os resumos lidos no fim do pedido são comparados com ele
+ * ({@code contentMatchesSent}), para detectar uma alteração concorrente.
  */
 @Component
 public class DemoTranscriptRecorder {
@@ -56,11 +64,43 @@ public class DemoTranscriptRecorder {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper mapper;
 
+    /** Formas de segredo ocultadas antes da escrita. */
+    private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile(
+            "sk-ant-[A-Za-z0-9_\\-]{8,}|\\bsk-[A-Za-z0-9]{20,}|(?i:bearer)\\s+[A-Za-z0-9._\\-]{16,}"
+                    + "|eyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}");
+
+    /** A escrita do registo falhou: o pedido não é respondido sem registo (fail-closed). */
+    public static class TranscriptWriteException extends RuntimeException {
+        public TranscriptWriteException(String message) {
+            super(message);
+        }
+    }
+
     public DemoTranscriptRecorder(
             @Value("${knowledgeflow.demo.transcript.enabled:false}") boolean enabled,
             @Value("${knowledgeflow.demo.transcript.path:}") String path,
             JdbcTemplate jdbcTemplate,
             ObjectMapper objectMapper) {
+        this(enabled, path, jdbcTemplate, objectMapper, new String[0]);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DemoTranscriptRecorder(
+            @Value("${knowledgeflow.demo.transcript.enabled:false}") boolean enabled,
+            @Value("${knowledgeflow.demo.transcript.path:}") String path,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            org.springframework.core.env.Environment environment) {
+        this(enabled, path, jdbcTemplate, objectMapper, environment.getActiveProfiles());
+    }
+
+    DemoTranscriptRecorder(boolean enabled, String path, JdbcTemplate jdbcTemplate, ObjectMapper objectMapper,
+            String[] activeProfiles) {
+        boolean prod = java.util.Arrays.stream(activeProfiles).anyMatch(p -> p.equalsIgnoreCase("prod"));
+        if (enabled && prod) {
+            log.error("Registo de demonstração recusado: perfil prod activo");
+        }
+        enabled = enabled && !prod;
         this.enabled = enabled && path != null && !path.isBlank();
         this.file = this.enabled ? Path.of(path) : null;
         this.jdbcTemplate = jdbcTemplate;
@@ -155,7 +195,17 @@ public class DemoTranscriptRecorder {
     }
 
     /** Unidades recuperadas ou usadas, com versão e resumo do conteúdo enviado ao modelo. */
+    @SuppressWarnings("unchecked")
     private List<Map<String, Object>> units(GroundedAIResponse g, GroundingTrace trace) {
+        Map<String, String> sentSha = new java.util.HashMap<>();
+        Object sent = trace == null ? null : trace.facts().get("sentToModel");
+        if (sent instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> m && m.get("sourceQaId") != null) {
+                    sentSha.put(String.valueOf(m.get("sourceQaId")), String.valueOf(m.get("contentSha256")));
+                }
+            }
+        }
         Set<UUID> ids = new LinkedHashSet<>();
         if (g.foundations() != null) {
             g.foundations().stream().map(GroundingFoundation::sourceQaId).filter(Objects::nonNull).forEach(ids::add);
@@ -184,12 +234,20 @@ public class DemoTranscriptRecorder {
                     u.put("curationStatus", rs.getString("curation_status"));
                     u.put("publishedAt", String.valueOf(rs.getTimestamp("published_at")));
                     u.put("updatedAt", String.valueOf(rs.getTimestamp("updated_at")));
-                    u.put("technicalAnswerSha256", sha256(rs.getString("technical_answer")));
+                    String technical = sha256(rs.getString("technical_answer"));
+                    u.put("technicalAnswerSha256", technical);
                     u.put("shortAnswerSha256", sha256(rs.getString("short_answer")));
+                    String sentHash = sentSha.get(id.toString());
+                    u.put("sentToModel", sentHash != null);
+                    if (sentHash != null) {
+                        // O conteúdo enviado é a resposta técnica (a recuperação exige-a).
+                        u.put("contentMatchesSent", sentHash.equals(technical));
+                    }
                     return u;
                 }, id));
             } catch (RuntimeException e) {
-                units.add(Map.of("sourceQaId", id.toString(), "error", e.getClass().getSimpleName()));
+                units.add(Map.of("sourceQaId", id.toString(), "unitStateUnavailable", true,
+                        "error", e.getClass().getSimpleName(), "sentToModel", sentSha.containsKey(id.toString())));
             }
         }
         return units;
@@ -198,21 +256,37 @@ public class DemoTranscriptRecorder {
     private synchronized void write(Map<String, Object> line) {
         Object cid = line.get("correlationId");
         try {
-            String json = mapper.writeValueAsString(line) + "\n";
+            String json = redact(mapper.writeValueAsString(line)) + "\n";
             Path dir = file.toAbsolutePath().getParent();
-            if (dir != null && Files.notExists(dir)) {
+            if (dir != null && Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             }
-            if (Files.notExists(file)) {
+            if (dir != null && Files.isSymbolicLink(dir)) {
+                throw new IOException("directório do registo é uma ligação simbólica");
+            }
+            if (Files.isSymbolicLink(file)) {
+                throw new IOException("ficheiro do registo é uma ligação simbólica");
+            }
+            if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             }
-            Files.writeString(file, json, StandardCharsets.UTF_8, StandardOpenOption.APPEND, StandardOpenOption.SYNC);
+            if (dir != null) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+            }
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            Files.writeString(file, json, StandardCharsets.UTF_8, StandardOpenOption.APPEND, StandardOpenOption.SYNC,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
         } catch (IOException | RuntimeException e) {
             log.error("Registo de demonstração: falha de escrita (correlationId={}, erro={})", cid, e.getClass().getSimpleName());
+            throw new TranscriptWriteException("Registo de demonstração indisponível: resposta não apresentada sem registo");
         }
     }
 
-    static String sha256(String text) {
+    static String redact(String text) {
+        return SECRET.matcher(text).replaceAll("[OCULTADO]");
+    }
+
+    public static String sha256(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {

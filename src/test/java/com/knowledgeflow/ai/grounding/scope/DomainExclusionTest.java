@@ -32,6 +32,7 @@ class DomainExclusionTest {
             "Fora do IRC, qual o prazo de conservação das faturas?|IRC",
             "Para efeitos de IRC e não de IRS, durante quanto tempo conservo os documentos?|IRS",
             "Tributação conjunta no AIMI, não no IMI|IMI",
+            "Quem não é sujeito a IRC tem de conservar os documentos durante quanto tempo?|IRC",
     })
     void expressExclusionRemovesTheDomain(String question, TaxDomain excluded) {
         FiscalScope scope = classifier.classify(question);
@@ -75,6 +76,9 @@ class DomainExclusionTest {
             "Tenho rendimentos sujeitos a IRS e a IVA: quanto tempo guardo as faturas?",
             "Sou não residente: que IRS pago sobre as rendas?",
             "Será que não é IRC?",
+            "Porque não é IRC?",
+            "Então não é IRC?",
+            "Neste caso não é o IRC?",
     })
     void doubtComparisonAndContextAreNotExclusion(String question) {
         assertThat(classifier.classify(question).excludedDomains()).isEmpty();
@@ -113,6 +117,17 @@ class DomainExclusionTest {
                 "Quem não é sujeito a IRC tem de conservar os documentos?");
 
         assertThat(candidate.domains()).contains(TaxDomain.IRC, TaxDomain.IRS);
+        assertThat(candidate.excludedDomains()).isEmpty();
+    }
+
+    @Test
+    void candidateScopeIsExactlyAsBeforeI1EvenWithNegatedDomainAndIncomeCategory() {
+        // Antes do I1: "irc" na candidata é domínio e contexto de IRC, por isso a categoria F não
+        // acrescenta IRS. A exclusão não pode mudar esta inferência nas Q&A instaladas.
+        FiscalScope candidate = classifier.classifyCandidate(null, null,
+                "Como são tributadas as rendas recebidas por quem não é sujeito a IRC?");
+
+        assertThat(candidate.domains()).containsExactly(TaxDomain.IRC);
         assertThat(candidate.excludedDomains()).isEmpty();
     }
 

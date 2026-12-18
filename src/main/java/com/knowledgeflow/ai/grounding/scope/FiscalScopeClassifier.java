@@ -63,10 +63,13 @@ public class FiscalScopeClassifier {
     private static final Map<TaxDomain, String> DOMAIN_WORDS;
     /** Dúvida imediatamente antes da exclusão ("não sei se não é IRC", "será que não é IRC"). */
     private static final Pattern DOUBT_BEFORE = Pattern.compile("\\b(?:se|sei|saber|duvida\\w*|talvez|sera|seria|ou|qual|quais)\\b");
-    /** Só conectores antes da exclusão: numa oração interrogativa é uma pergunta ("Não é IRC?"), não uma exclusão. */
-    private static final Pattern ONLY_CONNECTORS = Pattern.compile("^(?:(?:mas|e|entao|isto|isso|aqui|neste caso|ou seja) ?)*$");
-    /** Forma de pergunta directa ("Não é IRC?", "Não IRC?"), em que a negação interroga e não exclui. */
-    private static final Pattern TAG_QUESTION = Pattern.compile("nao (?:(?:e|sao|seja|sejam|sera|serao)\\b|(?!\\w+ \\w))");
+    /**
+     * Pergunta sobre o próprio imposto ("Não é IRC?", "Porque não é IRC?", "Então não IRC?"): a negação
+     * copulativa ou simples do imposto que fecha uma oração interrogativa interroga, não exclui. "Quem
+     * não é sujeito a IRC tem de…?" continua a ser exclusão.
+     */
+    private static final Pattern TAG_QUESTION = Pattern.compile(
+            "nao (?:(?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$|(?:(?:o|a|em|no|na) )?\\w+$)");
     /** Orações, com o sinal que as termina. */
     private static final Pattern CLAUSE = Pattern.compile("[^.;:!?,\\n]+[.;:!?,\\n]*");
 
@@ -129,6 +132,14 @@ public class FiscalScopeClassifier {
 
     /** Âmbito de uma pergunta (ou de qualquer texto livre). */
     public FiscalScope classify(String text) {
+        return classify(text, true);
+    }
+
+    /**
+     * @param withExclusions {@code true} para a pergunta do utilizador (I1); {@code false} para as Q&amp;A
+     *        candidatas, cujo âmbito fica exactamente como antes do I1
+     */
+    private FiscalScope classify(String text, boolean withExclusions) {
         String normalized = normalize(text);
 
         Set<TaxDomain> domains = EnumSet.noneOf(TaxDomain.class);
@@ -144,7 +155,7 @@ public class FiscalScopeClassifier {
         }
         // I1: os impostos expressamente excluídos saem dos domínios antes da inferência de IRS pelas
         // categorias e do contexto de IRC (uma menção negada de IRC não é contexto de IRC).
-        Set<TaxDomain> excluded = excludedDomains(text);
+        Set<TaxDomain> excluded = withExclusions ? excludedDomains(text) : EnumSet.noneOf(TaxDomain.class);
         domains.removeAll(excluded);
 
         Set<IncomeCategory> categories = EnumSet.noneOf(IncomeCategory.class);
@@ -197,8 +208,8 @@ public class FiscalScopeClassifier {
                     String window = String.join(" ",
                             java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                     if (DOUBT_BEFORE.matcher(window).find()) continue;
-                    if (interrogative && ONLY_CONNECTORS.matcher(before).matches()
-                            && TAG_QUESTION.matcher(m.group()).lookingAt()) continue;
+                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
+                            && clause.substring(m.end()).isBlank()) continue;
                     excluded.add(e.getKey());
                     chained(clause.substring(m.end()), excluded);
                 }
@@ -230,12 +241,11 @@ public class FiscalScopeClassifier {
      * A resposta não é usada, para não importar termos de enquadramento como âmbito.
      */
     public FiscalScope classifyCandidate(KnowledgeTopic topic, String subtopic, String question) {
-        FiscalScope fromText = classify(join(subtopic, question));
+        // A exclusão (I1) é só da pergunta do utilizador: a candidata é classificada sem ela, com o
+        // âmbito exactamente igual ao anterior (incluindo a inferência de IRS pelas categorias).
+        FiscalScope fromText = classify(join(subtopic, question), false);
         Set<TaxDomain> domains = fromText.domains().isEmpty()
                 ? EnumSet.noneOf(TaxDomain.class) : EnumSet.copyOf(fromText.domains());
-        // A exclusão (I1) é só da pergunta do utilizador: na candidata, um imposto mencionado conta
-        // sempre como seu, como antes (sem alterar o âmbito das Q&A instaladas).
-        domains.addAll(fromText.excludedDomains());
         if (topic != null) {
             switch (topic) {
                 case IRS -> domains.add(TaxDomain.IRS);
