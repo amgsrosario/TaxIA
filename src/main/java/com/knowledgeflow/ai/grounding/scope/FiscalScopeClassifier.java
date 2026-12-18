@@ -28,7 +28,7 @@ import org.springframework.stereotype.Component;
 public class FiscalScopeClassifier {
 
     /** Versão do dicionário — sobe sempre que as expressões mudam (rastreabilidade nos logs/testes). */
-    public static final String DICTIONARY_VERSION = "2026-10-02.2";
+    public static final String DICTIONARY_VERSION = "2026-12-18.1";
 
     private static final Pattern AIMI =
             word("aimi|adicional (?:ao|do|de) (?:imi|imposto municipal sobre (?:os )?imoveis)");
@@ -43,6 +43,32 @@ public class FiscalScopeClassifier {
 
     private static final Pattern MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern NON_ALNUM = Pattern.compile("[^a-z0-9]+");
+
+    /**
+     * Formas expressas de exclusão de um imposto, imediatamente antes dele (KF-DEMO-PARCEIRO I1): "não é
+     * IRC", "não estou sujeito a IRC", "não se trata de IRC", "sem ser IRC", "excluindo o IRC", "fora do
+     * IRC", "excepto IRC", "IRS, não IRC". Lista fechada: "não pago IVA" ou "não tenho IRC" descrevem a
+     * situação de quem pergunta dentro do imposto, não o excluem, e por isso não estão aqui.
+     */
+    private static final String EXCLUSION_LEAD = "(?:"
+            + "nao (?:e|sao|seja|sejam|sendo|for|forem|sou|somos|estou|esta|estamos|estao)"
+            + "(?: (?:sujeit\\w*|abrangid\\w*|enquadrad\\w*|tributad\\w*)(?: (?:a|ao|pelo|pela|em|no|na|de))?)?"
+            + "|nao (?:se )?trata(?:ndo)?(?: se)? d[eoa]s?"
+            + "|nao (?:esta|estao) em causa"
+            + "|nao (?:se aplica|aplica se|e aplicavel|sao aplicaveis|interessa|interessam)"
+            + "|nao (?:pergunto|estou a perguntar|quero saber|pretendo saber)(?: sobre| por| d[eoa])?"
+            + "|sem ser|exclu\\w*|fora d[oa](?: ambito d[oa])?|excepto|exceto|salvo|nao)";
+    private static final String ARTICLE = "(?: (?:o|a|os|as|do|da|de|em|no|na|ao|pelo|pela|sede de|em sede de))?";
+    /** Impostos como palavras simples, depois de o AIMI ter sido reduzido a "aimi". */
+    private static final Map<TaxDomain, String> DOMAIN_WORDS;
+    /** Dúvida imediatamente antes da exclusão ("não sei se não é IRC", "será que não é IRC"). */
+    private static final Pattern DOUBT_BEFORE = Pattern.compile("\\b(?:se|sei|saber|duvida\\w*|talvez|sera|seria|ou|qual|quais)\\b");
+    /** Só conectores antes da exclusão: numa oração interrogativa é uma pergunta ("Não é IRC?"), não uma exclusão. */
+    private static final Pattern ONLY_CONNECTORS = Pattern.compile("^(?:(?:mas|e|entao|isto|isso|aqui|neste caso|ou seja) ?)*$");
+    /** Forma de pergunta directa ("Não é IRC?", "Não IRC?"), em que a negação interroga e não exclui. */
+    private static final Pattern TAG_QUESTION = Pattern.compile("nao (?:(?:e|sao|seja|sejam|sera|serao)\\b|(?!\\w+ \\w))");
+    /** Orações, com o sinal que as termina. */
+    private static final Pattern CLAUSE = Pattern.compile("[^.;:!?,\\n]+[.;:!?,\\n]*");
 
     private static final Map<TaxDomain, Pattern> DOMAINS;
     private static final Map<IncomeCategory, Pattern> CATEGORIES;
@@ -89,6 +115,14 @@ public class FiscalScopeClassifier {
         operations.put(FiscalOperation.EMISSAO, word("emit\\w*|emissao"));
 
         DOMAINS = Collections.unmodifiableMap(domains);
+        Map<TaxDomain, String> domainWords = new LinkedHashMap<>();
+        domainWords.put(TaxDomain.AIMI, "aimi");
+        domainWords.put(TaxDomain.IMI, "imi|imposto municipal sobre (?:os )?imoveis");
+        domainWords.put(TaxDomain.IMT, "imt|imposto municipal sobre as transmissoes onerosas de imoveis");
+        domainWords.put(TaxDomain.IVA, "iva|imposto sobre o valor acrescentado");
+        domainWords.put(TaxDomain.IRS, "irs|imposto sobre o rendimento das pessoas singulares");
+        domainWords.put(TaxDomain.IRC, "irc|imposto sobre o rendimento das pessoas colec?tivas");
+        DOMAIN_WORDS = Collections.unmodifiableMap(domainWords);
         CATEGORIES = Collections.unmodifiableMap(categories);
         OPERATIONS = Collections.unmodifiableMap(operations);
     }
@@ -108,6 +142,10 @@ public class FiscalScopeClassifier {
                 domains.add(e.getKey());
             }
         }
+        // I1: os impostos expressamente excluídos saem dos domínios antes da inferência de IRS pelas
+        // categorias e do contexto de IRC (uma menção negada de IRC não é contexto de IRC).
+        Set<TaxDomain> excluded = excludedDomains(text);
+        domains.removeAll(excluded);
 
         Set<IncomeCategory> categories = EnumSet.noneOf(IncomeCategory.class);
         CATEGORIES.forEach((category, pattern) -> {
@@ -117,7 +155,7 @@ public class FiscalScopeClassifier {
         });
         boolean otherIncomeTaxContext = domains.contains(TaxDomain.IRC)
                 || (domains.contains(TaxDomain.IVA) && categories.equals(EnumSet.of(IncomeCategory.F)));
-        if (!categories.isEmpty() && !otherIncomeTaxContext) {
+        if (!categories.isEmpty() && !otherIncomeTaxContext && !excluded.contains(TaxDomain.IRS)) {
             // Categorias de rendimentos são do IRS, também ao lado de impostos sobre o património
             // (o IMI de um prédio arrendado é gasto da categoria F) ou de uma menção ao IVA de quem
             // passa recibos verdes. Não se acrescenta IRS quando a pergunta nomeia IRC, nem para
@@ -132,7 +170,59 @@ public class FiscalScopeClassifier {
                 operations.add(operation);
             }
         });
-        return new FiscalScope(domains, categories, operations);
+        return new FiscalScope(domains, categories, operations, excluded);
+    }
+
+    /**
+     * Impostos expressamente excluídos (I1), oração a oração. Não contam: a dúvida nas três palavras
+     * anteriores ("não sei se não é IRC"), a pergunta directa ("Não é IRC?") e as menções sem forma de
+     * exclusão (comparação, referência). "não é IRS nem IRC" exclui os dois.
+     */
+    static Set<TaxDomain> excludedDomains(String text) {
+        Set<TaxDomain> excluded = EnumSet.noneOf(TaxDomain.class);
+        if (text == null || text.isBlank()) {
+            return excluded;
+        }
+        java.util.regex.Matcher clauses = CLAUSE.matcher(text);
+        while (clauses.find()) {
+            String raw = clauses.group();
+            boolean interrogative = raw.contains("?");
+            String clause = AIMI.matcher(normalize(raw)).replaceAll("aimi");
+            for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
+                java.util.regex.Matcher m = Pattern.compile("\\b" + EXCLUSION_LEAD + ARTICLE + " (?:" + e.getValue() + ")\\b")
+                        .matcher(clause);
+                while (m.find()) {
+                    String before = clause.substring(0, m.start()).trim();
+                    String[] tokens = before.isEmpty() ? new String[0] : before.split(" ");
+                    String window = String.join(" ",
+                            java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
+                    if (DOUBT_BEFORE.matcher(window).find()) continue;
+                    if (interrogative && ONLY_CONNECTORS.matcher(before).matches()
+                            && TAG_QUESTION.matcher(m.group()).lookingAt()) continue;
+                    excluded.add(e.getKey());
+                    chained(clause.substring(m.end()), excluded);
+                }
+            }
+        }
+        return excluded;
+    }
+
+    /** "… nem IRC", "… nem o IVA": a exclusão estende-se aos impostos encadeados por "nem". */
+    private static void chained(String rest, Set<TaxDomain> excluded) {
+        String remaining = rest;
+        boolean found = true;
+        while (found) {
+            found = false;
+            for (Map.Entry<TaxDomain, String> e : DOMAIN_WORDS.entrySet()) {
+                java.util.regex.Matcher m = Pattern.compile("^ nem" + ARTICLE + " (?:" + e.getValue() + ")\\b").matcher(remaining);
+                if (m.find()) {
+                    excluded.add(e.getKey());
+                    remaining = remaining.substring(m.end());
+                    found = true;
+                    break;
+                }
+            }
+        }
     }
 
     /**
@@ -143,6 +233,9 @@ public class FiscalScopeClassifier {
         FiscalScope fromText = classify(join(subtopic, question));
         Set<TaxDomain> domains = fromText.domains().isEmpty()
                 ? EnumSet.noneOf(TaxDomain.class) : EnumSet.copyOf(fromText.domains());
+        // A exclusão (I1) é só da pergunta do utilizador: na candidata, um imposto mencionado conta
+        // sempre como seu, como antes (sem alterar o âmbito das Q&A instaladas).
+        domains.addAll(fromText.excludedDomains());
         if (topic != null) {
             switch (topic) {
                 case IRS -> domains.add(TaxDomain.IRS);
