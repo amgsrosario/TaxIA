@@ -77,6 +77,7 @@ public class GovernedComposer {
     static final String NOT_COVERED_HEADING = "**Partes da pergunta que esta resposta não abrange:**";
     static final String SUMMARY_LABEL = "*Síntese validada*";
     static final String DEVELOPMENT_LABEL = "*Desenvolvimento validado*";
+    static final String NO_SUMMARY = "_Sem síntese registada._";
     static final String SEPARATOR = "---";
 
     private static final Set<String> TOP_LEVEL = Set.of("unidades", "nao_abrange", "situacao_concreta");
@@ -211,20 +212,16 @@ public class GovernedComposer {
         for (RetrievedCase u : published) {
             List<String> parts = new ArrayList<>();
             parts.add("**" + u.title() + "**");
-            // Reprodução literal: os campos validados são publicados exactamente como estão guardados.
-            // Só se publica um campo quando a síntese falta ou é exactamente igual ao desenvolvimento.
-            String summary = u.shortAnswer() == null ? "" : u.shortAnswer();
+            // Reprodução literal e integral: os dois campos validados são sempre publicados, identificados,
+            // exactamente como estão guardados (mesmo quando coincidem). Uma síntese não registada é
+            // indicada por linha fixa.
             String development = u.content() == null ? "" : u.content();
-            boolean sameText = summary.isBlank() || summary.equals(development);
-            if (sameText) {
-                parts.add(development);
-            } else {
-                parts.add(SUMMARY_LABEL);
-                parts.add(summary);
-                parts.add(DEVELOPMENT_LABEL);
-                parts.add(development);
-            }
-            if (Boolean.TRUE.equals(divergence.get(u)) && !sameText) parts.add(DIVERGENCE_NOTICE);
+            parts.add(SUMMARY_LABEL);
+            parts.add(u.shortAnswer() == null || u.shortAnswer().isEmpty() ? NO_SUMMARY : u.shortAnswer());
+            parts.add(DEVELOPMENT_LABEL);
+            parts.add(development);
+            boolean differ = u.shortAnswer() != null && !u.shortAnswer().equals(development);
+            if (Boolean.TRUE.equals(divergence.get(u)) && differ) parts.add(DIVERGENCE_NOTICE);
             parts.add(provenance(u));
             blocks.add(String.join("\n\n", parts));
         }

@@ -327,11 +327,12 @@ public class GroundingService {
         }
 
         String body = GovernedComposer.compose(published, divergence, selection.notCovered(), selection.concreteSituation());
-        // A ausência de matérias não abrangidas identificadas não demonstra cobertura integral da pergunta:
-        // a composição governada nunca declara suporte suficiente.
+        // Suporte parcial só quando foi identificada uma parte da pergunta não abrangida (limitação
+        // material). Sem essa identificação o estado é SUPPORTED, mas a resposta é marcada como composição
+        // literal: a projecção não declara suficiência nem cobertura integral, que não estão demonstradas.
         AnswerSupportStatus status = assessment.status() == AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
                 ? AnswerSupportStatus.REQUIRES_HUMAN_REVIEW
-                : AnswerSupportStatus.PARTIALLY_SUPPORTED;
+                : selection.notCovered().isEmpty() ? AnswerSupportStatus.SUPPORTED : AnswerSupportStatus.PARTIALLY_SUPPORTED;
         boolean humanReview = assessment.humanReviewRequired();
         // As fontes e os fundamentos são exclusivamente as unidades publicadas.
         List<AnswerSource> sources = published.stream()
@@ -359,7 +360,8 @@ public class GroundingService {
                 aiResponse.inputTokens(),
                 aiResponse.outputTokens(),
                 aiResponse.durationMillis(),
-                foundations);
+                foundations,
+                true);
     }
 
     private List<RetrievedCase> filterByRelevance(List<RetrievedCase> retrievedCases, double threshold) {

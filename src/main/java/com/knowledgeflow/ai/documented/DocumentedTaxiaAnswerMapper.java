@@ -135,7 +135,7 @@ public class DocumentedTaxiaAnswerMapper {
                 decision.parecerRequirement(),
                 VisibilityLevel.INTERNAL,
                 decision.overallFreshnessStatus(),
-                decision.confidenceSummary(),
+                confidenceSummary(grounded, decision),
                 decision.limitations(),
                 List.of(),
                 safeList(grounded.missingInformation()),
@@ -144,6 +144,28 @@ public class DocumentedTaxiaAnswerMapper {
                 decision.warnings(),
                 decision.nextSteps(),
                 internalDiagnostics);
+    }
+
+    static final String LITERAL_COMPOSITION_CONFIDENCE =
+            "Informação validada reproduzida integralmente; a selecção como pertinente foi automática e "
+            + "não demonstra que a pergunta fique integralmente abrangida.";
+
+    /**
+     * I2: na composição literal a confiança declara só o que foi verificado (reprodução integral de
+     * informação validada e selecção automática), nunca suficiência para resposta profissional.
+     * O texto de risco, quando existe, mantém-se.
+     */
+    private static String confidenceSummary(GroundedAIResponse grounded, AnswerDecision decision) {
+        if (!grounded.literalComposition() || grounded.supportStatus() != AnswerSupportStatus.SUPPORTED) {
+            return decision.confidenceSummary();
+        }
+        String c = decision.confidenceSummary();
+        if (c != null && c.startsWith("Suporte documental")) {
+            int risk = c.indexOf("Fundamento de risco");
+            if (risk < 0) risk = c.indexOf("Risco de um fundamento");
+            return risk < 0 ? LITERAL_COMPOSITION_CONFIDENCE : LITERAL_COMPOSITION_CONFIDENCE + " " + c.substring(risk);
+        }
+        return c;
     }
 
     /** Se a conclusão gerada pelo LLM deve ser suprimida (fundamento CRITICAL usado, ADR-007). */

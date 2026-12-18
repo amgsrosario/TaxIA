@@ -120,8 +120,9 @@ class GovernedCompositionTest {
             assertThat(allowed).as("parágrafo publicado: %s", paragraph).contains(paragraph);
         }
         assertThat(body).contains(irc.content(), irc.shortAnswer(), iva.content());
-        // síntese igual ao desenvolvimento: publicado uma só vez
-        assertThat(body.split(java.util.regex.Pattern.quote(iva.content()), -1)).hasSize(2);
+        // síntese igual ao desenvolvimento: os dois campos continuam publicados e identificados
+        assertThat(body.split(java.util.regex.Pattern.quote(iva.content()), -1)).hasSize(3);
+        assertThat(body.split(java.util.regex.Pattern.quote(GovernedComposer.SUMMARY_LABEL), -1)).hasSize(3);
         assertThat(body).contains("versão 10");
     }
 
@@ -149,8 +150,10 @@ class GovernedCompositionTest {
         assertThat(r.answer()).contains(irc.content(), irc.shortAnswer()).doesNotContain(iva.content());
         assertThat(r.sources()).extracting(AnswerSource::sourceQaId).containsExactly(irc.sourceQaId());
         assertThat(r.foundations()).extracting(GroundingFoundation::sourceQaId).containsExactly(irc.sourceQaId());
-        // sem matérias não abrangidas identificadas, a cobertura integral continua por demonstrar
-        assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.PARTIALLY_SUPPORTED);
+        // sem parte não abrangida identificada: SUPPORTED, mas marcada como composição literal
+        // (a projecção não declara suficiência; ver DocumentedTaxiaAnswerMapperTest)
+        assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.SUPPORTED);
+        assertThat(r.literalComposition()).isTrue();
         assertThat(r.providerCalled()).isTrue();
         assertThat(r.inputTokens()).isEqualTo(900);
     }
@@ -223,7 +226,7 @@ class GovernedCompositionTest {
 
         assertThat(r.answer()).doesNotContain("12 anos", "não deve conservar", GovernedComposer.NOT_COVERED_HEADING);
         assertThat(r.missingInformation()).isEmpty();
-        assertThat(r.supportStatus()).isNotEqualTo(AnswerSupportStatus.SUPPORTED);
+        assertThat(r.literalComposition()).isTrue();
     }
 
     @Test
@@ -248,6 +251,15 @@ class GovernedCompositionTest {
         String body = GovernedComposer.compose(List.of(spaced), Map.of(), List.of(), false);
         assertThat(body).contains("Texto  validado.\nSegunda linha.", "Texto validado. Segunda linha.",
                 GovernedComposer.SUMMARY_LABEL, GovernedComposer.DEVELOPMENT_LABEL);
+    }
+
+    @Test
+    void missingSummaryIsIndicatedByAFixedLine() {
+        RetrievedCase noSummary = new RetrievedCase("Unidade", "q", "Desenvolvimento.", 0.9,
+                SourceKind.KNOWLEDGE_QA, UUID.randomUUID(), null, 3);
+        String body = GovernedComposer.compose(List.of(noSummary), Map.of(noSummary, true), List.of(), false);
+        assertThat(body).contains(GovernedComposer.SUMMARY_LABEL, GovernedComposer.NO_SUMMARY,
+                GovernedComposer.DEVELOPMENT_LABEL, "Desenvolvimento.").doesNotContain(GovernedComposer.DIVERGENCE_NOTICE);
     }
 
     @Test

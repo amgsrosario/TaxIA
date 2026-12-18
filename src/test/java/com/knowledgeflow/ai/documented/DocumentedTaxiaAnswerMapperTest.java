@@ -233,4 +233,39 @@ class DocumentedTaxiaAnswerMapperTest {
         assertThat(after.parecerRequirement()).isEqualTo(before.parecerRequirement());
         assertThat(after.warnings()).isEqualTo(before.warnings());
     }
+
+    // --- I2: composição literal governada ---
+
+    private GroundedAIResponse literal(AnswerSupportStatus status, List<String> notCovered) {
+        return new GroundedAIResponse(
+                "Unidade reproduzida.", status, "Composição governada", List.of(),
+                notCovered, List.of(), false, null,
+                true, false, null, 0, "stub", "stub", 0, 0, 0L, List.of(), true);
+    }
+
+    @Test
+    void literalCompositionWithoutIdentifiedGapDoesNotSuggestParecerNorClaimSufficiency() {
+        DocumentedTaxiaAnswer answer = mapper.fromGroundedResponse("P?", literal(AnswerSupportStatus.SUPPORTED, List.of()));
+
+        assertThat(answer.parecerRequirement()).isEqualTo(ParecerRequirement.NONE);
+        assertThat(answer.nextSteps()).noneMatch(s -> s.contains("parecer"));
+        assertThat(answer.confidenceSummary())
+                .isEqualTo(DocumentedTaxiaAnswerMapper.LITERAL_COMPOSITION_CONFIDENCE)
+                .doesNotContain("suficiente");
+    }
+
+    @Test
+    void literalCompositionWithIdentifiedGapIsPartial() {
+        DocumentedTaxiaAnswer answer = mapper.fromGroundedResponse("P?",
+                literal(AnswerSupportStatus.PARTIALLY_SUPPORTED, List.of("conservar os livros")));
+
+        assertThat(answer.answerType()).isEqualTo(AnswerType.CONSULTA_DOCUMENTADA_COM_LIMITACOES);
+        assertThat(answer.missingFacts()).containsExactly("conservar os livros");
+    }
+
+    @Test
+    void nonLiteralSupportedKeepsTheExistingConfidenceText() {
+        DocumentedTaxiaAnswer answer = mapper.fromGroundedResponse("P?", grounded(AnswerSupportStatus.SUPPORTED, List.of(), false));
+        assertThat(answer.confidenceSummary()).isNotEqualTo(DocumentedTaxiaAnswerMapper.LITERAL_COMPOSITION_CONFIDENCE);
+    }
 }
