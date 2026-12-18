@@ -38,7 +38,8 @@ class LimitAnswerCommunicationTest {
                 .isEqualTo(LimitCause.KNOWLEDGE_INSUFFICIENT);
         assertThat(cause(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION)).isEqualTo(LimitCause.EXCLUDED_BY_QUESTION);
         assertThat(cause(ScopeReason.APPLICABILITY_CONTEXT_MISSING)).isEqualTo(LimitCause.CONTEXT_MISSING);
-        assertThat(cause(ScopeReason.DOMAIN_MISMATCH)).isEqualTo(LimitCause.NOT_APPLICABLE);
+        // só outro imposto: motivo próprio, sem afirmar inaplicabilidade a uma situação (ensaio real e01/e07)
+        assertThat(cause(ScopeReason.DOMAIN_MISMATCH)).isEqualTo(LimitCause.OTHER_TAX_ONLY);
         assertThat(cause(ScopeReason.APPLICABILITY_EXCLUDED)).isEqualTo(LimitCause.NOT_APPLICABLE);
         assertThat(cause(ScopeReason.TECHNICAL_FAILURE)).isEqualTo(LimitCause.APPLICABILITY_UNCONFIRMED);
     }

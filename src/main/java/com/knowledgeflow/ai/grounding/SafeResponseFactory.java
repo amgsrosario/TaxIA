@@ -23,6 +23,8 @@ public class SafeResponseFactory {
         EXCLUDED_BY_QUESTION,
         /** Conhecimento encontrado, mas inaplicável à situação descrita (âmbito ou exclusão declarada). */
         NOT_APPLICABLE,
+        /** Só foi encontrado conhecimento validado de outro imposto (nenhum em comum com a pergunta). */
+        OTHER_TAX_ONLY,
         /** Conhecimento encontrado que só se aplica com condições que a pergunta não indica. */
         CONTEXT_MISSING,
         /** Conhecimento encontrado rejeitado por motivos diferentes (por exemplo, um excluído e outro sem contexto). */
@@ -51,6 +53,10 @@ public class SafeResponseFactory {
     static final String NOT_APPLICABLE_ANSWER =
             "O conhecimento validado encontrado não se aplica à situação descrita na pergunta, pelo que não é "
             + "usado para lhe responder.";
+
+    static final String OTHER_TAX_ONLY_ANSWER =
+            "O conhecimento validado encontrado respeita a outro imposto que não o da pergunta, pelo que não é "
+            + "usado para lhe responder. Isto não significa que a matéria não esteja tratada.";
 
     static final String CONTEXT_MISSING_ANSWER =
             "O conhecimento validado encontrado só se aplica verificadas condições que a pergunta não indica. "
@@ -122,6 +128,7 @@ public class SafeResponseFactory {
             case RETRIEVAL_INSUFFICIENT -> RETRIEVAL_INSUFFICIENT_ANSWER;
             case EXCLUDED_BY_QUESTION -> EXCLUDED_BY_QUESTION_ANSWER;
             case NOT_APPLICABLE -> NOT_APPLICABLE_ANSWER;
+            case OTHER_TAX_ONLY -> OTHER_TAX_ONLY_ANSWER;
             case CONTEXT_MISSING -> CONTEXT_MISSING_ANSWER;
             case MIXED_INAPPLICABILITY -> MIXED_INAPPLICABILITY_ANSWER;
             case APPLICABILITY_UNCONFIRMED -> APPLICABILITY_UNCONFIRMED_ANSWER;

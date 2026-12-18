@@ -220,6 +220,11 @@ public class GroundingService {
         if (onlyContextMissing) {
             return SafeResponseFactory.LimitCause.CONTEXT_MISSING;
         }
+        // Só conhecimento de outro imposto (nenhum em comum com a pergunta): não houve apreciação de uma
+        // situação, pelo que não se diz que o conhecimento "não se aplica à situação descrita".
+        if (reasons.keySet().equals(java.util.Set.of(ScopeReason.DOMAIN_MISMATCH))) {
+            return SafeResponseFactory.LimitCause.OTHER_TAX_ONLY;
+        }
         if (reasons.containsKey(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION)
                 || reasons.containsKey(ScopeReason.APPLICABILITY_CONTEXT_MISSING)) {
             return SafeResponseFactory.LimitCause.MIXED_INAPPLICABILITY;
