@@ -85,6 +85,22 @@ class DomainExclusionTest {
         assertThat(classifier.classify(question).excludedDomains()).isEmpty();
     }
 
+    @ParameterizedTest(name = "[{index}] {0}")
+    @CsvSource(delimiter = '|', value = {
+            "O que se aplica a IRS e não IRC?",
+            "O que se aplica a IRS e não ao IRC?",
+            "Aplica-se ao IRS mas não ao IRC?",
+            "Vale para IRS mas não é IRC?",
+            "Que prazo vale em IRS, não IRC?",
+    })
+    void contrastiveExclusionInsideAQuestionIsStillExclusion(String question) {
+        FiscalScope query = classifier.classify(question);
+
+        assertThat(query.excludedDomains()).containsExactly(TaxDomain.IRC);
+        assertThat(gate.decide(query, scope(TaxDomain.IRS, TaxDomain.IRC)).reason())
+                .isEqualTo(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION);
+    }
+
     @Test
     void multiDomainQuestionsKeepAllDomains() {
         FiscalScope scope = classifier.classify("Tenho rendimentos sujeitos a IRS e a IVA: quanto tempo guardo as faturas?");

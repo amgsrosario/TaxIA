@@ -69,7 +69,9 @@ public class FiscalScopeClassifier {
      * não é sujeito a IRC tem de…?" continua a ser exclusão.
      */
     private static final Pattern TAG_QUESTION = Pattern.compile(
-            "nao (?:(?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$|(?:(?:o|a|em|no|na) )?\\w+$)");
+            "nao (?:e|sao|seja|sejam|sera|serao|era|eram)(?: (?:o|a|os|as|do|da|de|em|no|na))? \\w+$");
+    /** Coordenação contrastiva antes da negação ("IRS e não IRC", "IRS mas não é IRC"): é exclusão. */
+    private static final Pattern CONTRAST_BEFORE = Pattern.compile("(?:^| )(?:e|mas|porem|contudo)$");
     /** Orações, com o sinal que as termina. */
     private static final Pattern CLAUSE = Pattern.compile("[^.;:!?,\\n]+[.;:!?,\\n]*");
 
@@ -208,7 +210,10 @@ public class FiscalScopeClassifier {
                     String window = String.join(" ",
                             java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                     if (DOUBT_BEFORE.matcher(window).find()) continue;
-                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()) continue;
+                    // Pergunta directa ("Não é IRC?", "Porque não é IRC?") só com a forma copulativa e sem
+                    // coordenação contrastiva; a forma "não IRC" e "IRS e não (é) IRC?" são exclusões.
+                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
+                            && !CONTRAST_BEFORE.matcher(before).find()) continue;
                     excluded.add(e.getKey());
                     chained(clause.substring(m.end()), excluded);
                 }

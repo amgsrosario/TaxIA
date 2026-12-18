@@ -77,8 +77,15 @@ public class GovernedComposer {
     static final String NOT_COVERED_HEADING = "**Partes da pergunta que esta resposta não abrange:**";
     static final String SUMMARY_LABEL = "*Síntese validada*";
     static final String DEVELOPMENT_LABEL = "*Desenvolvimento validado*";
-    static final String UNDISPLAYED_GAP_NOTICE = "_Foi identificada outra parte da pergunta que esta resposta "
+    static final String UNDISPLAYED_GAP_NOTICE = "_Foi identificada uma parte da pergunta que esta resposta "
             + "não abrange e que não é aqui reproduzida._";
+    static final String UNDISPLAYED_FURTHER_GAP_NOTICE = "_Foi identificada outra parte da pergunta que esta "
+            + "resposta não abrange e que não é aqui reproduzida._";
+
+    /** Linha fixa para lacuna não reproduzida: «outra» só quando já foi apresentada alguma. */
+    static String undisplayedGapNotice(List<String> shownNotCovered) {
+        return shownNotCovered.isEmpty() ? UNDISPLAYED_GAP_NOTICE : UNDISPLAYED_FURTHER_GAP_NOTICE;
+    }
     static final String NO_SUMMARY = "_Sem síntese registada._";
     static final String SEPARATOR = "---";
 
@@ -246,7 +253,7 @@ public class GovernedComposer {
             sb.append("\n\n").append(NOT_COVERED_HEADING);
             notCovered.forEach(n -> sb.append("\n- «").append(n).append("»"));
         }
-        if (undisplayedGap) sb.append("\n\n").append(UNDISPLAYED_GAP_NOTICE);
+        if (undisplayedGap) sb.append("\n\n").append(undisplayedGapNotice(notCovered));
         if (concreteSituation) sb.append("\n\n").append(CONCRETE_SITUATION_NOTICE);
         sb.append("\n\n").append(SELECTION_NOTICE);
         return sb.toString();

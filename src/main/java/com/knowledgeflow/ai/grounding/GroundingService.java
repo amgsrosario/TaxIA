@@ -330,7 +330,7 @@ public class GroundingService {
         // literal, é assinalada por linha fixa e conta como limitação identificada.
         boolean undisplayedGap = !selection.notCoveredDropped().isEmpty();
         List<String> missing = new java.util.ArrayList<>(selection.notCovered());
-        if (undisplayedGap) missing.add(GovernedComposer.UNDISPLAYED_GAP_NOTICE.replace("_", ""));
+        if (undisplayedGap) missing.add(GovernedComposer.undisplayedGapNotice(selection.notCovered()).replace("_", ""));
         String body = GovernedComposer.compose(published, divergence, selection.notCovered(), undisplayedGap,
                 selection.concreteSituation());
         // Suporte parcial só quando foi identificada uma parte da pergunta não abrangida (limitação

@@ -215,7 +215,7 @@ class GovernedCompositionTest {
         assertThat(r.answer()).contains("- «registos contabilísticos»").doesNotContain("12 anos");
         assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.PARTIALLY_SUPPORTED);
         assertThat(r.missingInformation()).hasSize(2).first().isEqualTo("registos contabilísticos");
-        assertThat(r.answer()).contains(GovernedComposer.UNDISPLAYED_GAP_NOTICE);
+        assertThat(r.answer()).contains(GovernedComposer.UNDISPLAYED_FURTHER_GAP_NOTICE);
     }
 
     @Test
@@ -227,7 +227,8 @@ class GovernedCompositionTest {
 
         assertThat(r.answer()).doesNotContain("12 anos", "não deve conservar", GovernedComposer.NOT_COVERED_HEADING);
         // a lacuna identificada não se perde: linha fixa e suporte parcial
-        assertThat(r.answer()).contains(GovernedComposer.UNDISPLAYED_GAP_NOTICE);
+        assertThat(r.answer()).contains(GovernedComposer.UNDISPLAYED_GAP_NOTICE)
+                .doesNotContain(GovernedComposer.UNDISPLAYED_FURTHER_GAP_NOTICE);
         assertThat(r.missingInformation()).hasSize(1);
         assertThat(r.supportStatus()).isEqualTo(AnswerSupportStatus.PARTIALLY_SUPPORTED);
         assertThat(r.literalComposition()).isTrue();
@@ -240,7 +241,8 @@ class GovernedCompositionTest {
 
         GroundedAIResponse r = service(0.80).process(Q, null, List.of(irc));
 
-        assertThat(r.answer()).doesNotContain(GovernedComposer.UNDISPLAYED_GAP_NOTICE);
+        assertThat(r.answer()).doesNotContain(GovernedComposer.UNDISPLAYED_GAP_NOTICE,
+                GovernedComposer.UNDISPLAYED_FURTHER_GAP_NOTICE);
         assertThat(r.answer().split("«conservar os livros»", -1)).hasSize(2);
         assertThat(r.missingInformation()).containsExactly("conservar os livros");
     }
