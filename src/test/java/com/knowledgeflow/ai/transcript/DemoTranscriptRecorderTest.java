@@ -143,6 +143,20 @@ class DemoTranscriptRecorderTest {
     }
 
     @Test
+    void symbolicLinkInAParentDirectoryIsRefused() throws Exception {
+        Path real = Files.createDirectory(tmp.resolve("real"));
+        Path linkedDir = Files.createSymbolicLink(tmp.resolve("ligado"), real);
+        var recorder = new DemoTranscriptRecorder(true, linkedDir.resolve("t.jsonl").toString(),
+                mock(JdbcTemplate.class), mapper);
+
+        recorder.begin();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> recorder.recordFailure("/demo/ask", "q", new IllegalStateException()))
+                .isInstanceOf(DemoTranscriptRecorder.TranscriptWriteException.class);
+        assertThat(Files.exists(real.resolve("t.jsonl"))).isFalse();
+    }
+
+    @Test
     void writeFailureFailsClosed() throws Exception {
         Path dir = Files.createDirectory(tmp.resolve("ro"));
         Path file = dir.resolve("t.jsonl");
@@ -174,6 +188,9 @@ class DemoTranscriptRecorderTest {
 
         String line = Files.readString(file);
         assertThat(line).doesNotContain("sk-ant-api03", "eyJhbGciOiJIUzI1", "abcdefghijklmnopqrstu").contains("[OCULTADO]");
+        JsonNode node = mapper.readTree(line);
+        assertThat(node.get("redacted").asBoolean()).isTrue();
+        assertThat(node.get("originalLineSha256").asText()).hasSize(64);
     }
 
     @Test

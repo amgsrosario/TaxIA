@@ -64,8 +64,8 @@ public class FiscalScopeClassifier {
     /** Dúvida imediatamente antes da exclusão ("não sei se não é IRC", "será que não é IRC"). */
     private static final Pattern DOUBT_BEFORE = Pattern.compile("\\b(?:se|sei|saber|duvida\\w*|talvez|sera|seria|ou|qual|quais)\\b");
     /**
-     * Pergunta sobre o próprio imposto ("Não é IRC?", "Porque não é IRC?", "Então não IRC?"): a negação
-     * copulativa ou simples do imposto que fecha uma oração interrogativa interroga, não exclui. "Quem
+     * Pergunta sobre o próprio imposto ("Não é IRC?", "Porque não é IRC neste caso?", "Então não IRC?"):
+     * numa oração interrogativa, a negação copulativa ou simples do imposto interroga, não exclui. "Quem
      * não é sujeito a IRC tem de…?" continua a ser exclusão.
      */
     private static final Pattern TAG_QUESTION = Pattern.compile(
@@ -208,8 +208,7 @@ public class FiscalScopeClassifier {
                     String window = String.join(" ",
                             java.util.Arrays.copyOfRange(tokens, Math.max(0, tokens.length - 3), tokens.length));
                     if (DOUBT_BEFORE.matcher(window).find()) continue;
-                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()
-                            && clause.substring(m.end()).isBlank()) continue;
+                    if (interrogative && TAG_QUESTION.matcher(m.group()).lookingAt()) continue;
                     excluded.add(e.getKey());
                     chained(clause.substring(m.end()), excluded);
                 }

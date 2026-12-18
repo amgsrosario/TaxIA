@@ -77,6 +77,7 @@ class DomainExclusionTest {
             "Sou não residente: que IRS pago sobre as rendas?",
             "Será que não é IRC?",
             "Porque não é IRC?",
+            "Porque não é IRC neste caso?",
             "Então não é IRC?",
             "Neste caso não é o IRC?",
     })

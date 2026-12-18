@@ -256,8 +256,21 @@ public class DemoTranscriptRecorder {
     private synchronized void write(Map<String, Object> line) {
         Object cid = line.get("correlationId");
         try {
-            String json = redact(mapper.writeValueAsString(line)) + "\n";
-            Path dir = file.toAbsolutePath().getParent();
+            String original = mapper.writeValueAsString(line);
+            String redacted = redact(original);
+            if (!redacted.equals(original)) {
+                // Preservação verificável sem guardar o segredo: o resumo da linha original permite
+                // confirmar, contra o texto apresentado, que só as formas de segredo foram ocultadas.
+                Map<String, Object> marked = new LinkedHashMap<>(line);
+                marked.put("redacted", true);
+                marked.put("originalLineSha256", sha256(original));
+                redacted = redact(mapper.writeValueAsString(marked));
+            }
+            String json = redacted + "\n";
+            Path dir = file.toAbsolutePath().normalize().getParent();
+            if (dir != null && Files.exists(dir) && !dir.toRealPath().equals(dir)) {
+                throw new IOException("o caminho do registo contém ligações simbólicas");
+            }
             if (dir != null && Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             }
