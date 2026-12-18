@@ -107,8 +107,14 @@ public class DocumentedTaxiaAnswerMapper {
         // As fontes mantêm-se (a Resposta-limite organiza enquadramento e fontes — política §6).
         String answerBody = suppressesGeneratedAnswer(governance) ? CRITICAL_LIMIT_ANSWER : grounded.answer();
 
+        // I2: na composição literal a parte não abrangida é comunicada na própria resposta; não é, por
+        // si, motivo de recomendação profissional. A decisão (parecer, passos, limitações) segue o risco,
+        // a validação humana e as fontes, como numa resposta sem lacuna; só o tipo e a confiança reflectem
+        // o carácter parcial.
+        boolean literalPartial = grounded.literalComposition()
+                && supportStatus == AnswerSupportStatus.PARTIALLY_SUPPORTED;
         AnswerDecision decision = answerDecisionService.decide(
-                supportStatus,
+                literalPartial ? AnswerSupportStatus.SUPPORTED : supportStatus,
                 grounded.requiresHumanValidation(),
                 sources,
                 grounded.limitations(),
@@ -129,7 +135,8 @@ public class DocumentedTaxiaAnswerMapper {
                 null,
                 answerBody,
                 answerBody,
-                decision.answerType(),
+                literalPartial && decision.answerType() == AnswerType.CONSULTA_DOCUMENTADA
+                        ? AnswerType.CONSULTA_DOCUMENTADA_COM_LIMITACOES : decision.answerType(),
                 supportStatus,
                 governance.aggregatedRiskLevel(),
                 decision.parecerRequirement(),
@@ -158,20 +165,27 @@ public class DocumentedTaxiaAnswerMapper {
             "Informação validada reproduzida integralmente; a selecção como pertinente foi automática e "
             + "não demonstra que a pergunta fique integralmente abrangida.";
 
+    static final String LITERAL_PARTIAL_CONFIDENCE = "Parte da pergunta não é abrangida pela informação apresentada.";
+
     /**
      * I2: na composição literal a confiança declara só o que foi verificado (reprodução integral de
      * informação validada e selecção automática), nunca suficiência para resposta profissional.
      * O texto de risco, quando existe, mantém-se.
      */
     private static String confidenceSummary(GroundedAIResponse grounded, AnswerDecision decision) {
-        if (!grounded.literalComposition() || grounded.supportStatus() != AnswerSupportStatus.SUPPORTED) {
+        AnswerSupportStatus st = grounded.supportStatus();
+        if (!grounded.literalComposition()
+                || (st != AnswerSupportStatus.SUPPORTED && st != AnswerSupportStatus.PARTIALLY_SUPPORTED)) {
             return decision.confidenceSummary();
         }
+        String base = st == AnswerSupportStatus.PARTIALLY_SUPPORTED
+                ? LITERAL_COMPOSITION_CONFIDENCE + " " + LITERAL_PARTIAL_CONFIDENCE
+                : LITERAL_COMPOSITION_CONFIDENCE;
         String c = decision.confidenceSummary();
         if (c != null && c.startsWith("Suporte documental")) {
             int risk = c.indexOf("Fundamento de risco");
             if (risk < 0) risk = c.indexOf("Risco de um fundamento");
-            return risk < 0 ? LITERAL_COMPOSITION_CONFIDENCE : LITERAL_COMPOSITION_CONFIDENCE + " " + c.substring(risk);
+            return risk < 0 ? base : base + " " + c.substring(risk);
         }
         return c;
     }

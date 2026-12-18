@@ -234,6 +234,18 @@ class GovernedCompositionTest {
     }
 
     @Test
+    void repeatedLiteralExcerptIsShownOnceWithoutFixedNotice() {
+        modelReturns("{\"unidades\":[{\"id\":\"U1\",\"classificacao\":\"PERTINENTE\",\"divergencia_campos\":false}],"
+                + "\"nao_abrange\":[\"conservar os livros\",\"Conservar os livros\"],\"situacao_concreta\":false}");
+
+        GroundedAIResponse r = service(0.80).process(Q, null, List.of(irc));
+
+        assertThat(r.answer()).doesNotContain(GovernedComposer.UNDISPLAYED_GAP_NOTICE);
+        assertThat(r.answer().split("«conservar os livros»", -1)).hasSize(2);
+        assertThat(r.missingInformation()).containsExactly("conservar os livros");
+    }
+
+    @Test
     void mixedClassificationsDoNotDeclareTheKnowledgeInapplicable() {
         modelReturns("{\"unidades\":[{\"id\":\"U1\",\"classificacao\":\"INAPLICAVEL\",\"divergencia_campos\":false},"
                 + "{\"id\":\"U2\",\"classificacao\":\"NAO_PERTINENTE\",\"divergencia_campos\":false}],"

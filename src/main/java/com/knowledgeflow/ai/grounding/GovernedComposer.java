@@ -77,8 +77,8 @@ public class GovernedComposer {
     static final String NOT_COVERED_HEADING = "**Partes da pergunta que esta resposta não abrange:**";
     static final String SUMMARY_LABEL = "*Síntese validada*";
     static final String DEVELOPMENT_LABEL = "*Desenvolvimento validado*";
-    static final String UNDISPLAYED_GAP_NOTICE = "_Foi identificada uma parte da pergunta que esta resposta "
-            + "não abrange; não é reproduzida por não corresponder literalmente à pergunta._";
+    static final String UNDISPLAYED_GAP_NOTICE = "_Foi identificada outra parte da pergunta que esta resposta "
+            + "não abrange e que não é aqui reproduzida._";
     static final String NO_SUMMARY = "_Sem síntese registada._";
     static final String SEPARATOR = "---";
 
@@ -171,8 +171,13 @@ public class GovernedComposer {
             if (!item.isTextual()) return Selection.failure("nao_abrange inválido");
             String s = item.asText().strip();
             if (s.isEmpty()) continue;
-            String excerpt = accepted.size() < MAX_NOT_COVERED ? questionExcerpt(s, question) : null;
-            if (excerpt != null && !accepted.contains(excerpt)) accepted.add(excerpt);
+            String excerpt = questionExcerpt(s, question);
+            if (excerpt != null && !accepted.contains(excerpt) && accepted.size() >= MAX_NOT_COVERED) {
+                dropped.add(s); // acima do limite: assinalada por linha fixa
+                continue;
+            }
+            if (excerpt != null && accepted.contains(excerpt)) continue; // repetição: já apresentada
+            if (excerpt != null) accepted.add(excerpt);
             else dropped.add(s);
         }
         return new Selection(List.copyOf(byId.values()), List.copyOf(accepted), List.copyOf(dropped),

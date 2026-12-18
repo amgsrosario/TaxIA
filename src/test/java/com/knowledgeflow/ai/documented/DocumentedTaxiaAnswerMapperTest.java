@@ -277,6 +277,20 @@ class DocumentedTaxiaAnswerMapperTest {
 
         assertThat(answer.answerType()).isEqualTo(AnswerType.CONSULTA_DOCUMENTADA_COM_LIMITACOES);
         assertThat(answer.missingFacts()).containsExactly("conservar os livros");
+        // a lacuna, comunicada na própria resposta, não é por si motivo de recomendação profissional
+        assertThat(answer.parecerRequirement()).isEqualTo(ParecerRequirement.NONE);
+        assertThat(answer.nextSteps()).noneMatch(s -> s.contains("parecer"));
+        assertThat(answer.limitations()).isEmpty();
+        assertThat(answer.confidenceSummary()).contains(DocumentedTaxiaAnswerMapper.LITERAL_PARTIAL_CONFIDENCE)
+                .doesNotContain("suficiente");
+    }
+
+    @Test
+    void literalPartialWithHumanValidationStillEscalates() {
+        GroundedAIResponse g = new GroundedAIResponse(
+                "Unidade reproduzida.", AnswerSupportStatus.PARTIALLY_SUPPORTED, "Composição governada", List.of(),
+                List.of("x"), List.of(), true, null, true, false, null, 0, "stub", "stub", 0, 0, 0L, List.of(), true);
+        assertThat(mapper.fromGroundedResponse("P?", g).parecerRequirement()).isNotEqualTo(ParecerRequirement.NONE);
     }
 
     @Test
