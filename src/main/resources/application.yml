@@ -131,6 +131,10 @@ knowledgeflow:
     # M0: casos VALIDATED (knowledge_cases) na pesquisa RAG. Na knowledgeflow_pilot ficam sempre excluídos
     # (ValidatedCasesPolicy), seja qual for este valor.
     validated-cases-enabled: ${RAG_VALIDATED_CASES_ENABLED:true}
+    # M1: recuperação híbrida (semântica + texto completo em português, fusão RRF). Não altera a admissão.
+    hybrid:
+      enabled: ${RAG_HYBRID_ENABLED:false}
+      lexical-k: ${RAG_HYBRID_LEXICAL_K:5}
     embeddings:
       base-url: ${EMBEDDINGS_SERVICE_URL:http://localhost:8000}
       top-k: ${RAG_TOP_K:5}

@@ -79,6 +79,14 @@ public class RagSearchService {
         this.validatedCasesPolicy = validatedCasesPolicy;
     }
 
+    /** M1: recuperação híbrida, opcional (ausente nos testes que constroem o serviço directamente). */
+    private HybridRetrieval hybrid;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHybridRetrieval(HybridRetrieval hybrid) {
+        this.hybrid = hybrid;
+    }
+
     public List<RetrievedCase> findSimilar(UUID organizationId, String question) {
         if (organizationId == null) {
             throw new BusinessException(ApiErrorCode.VALIDATION_ERROR,
@@ -119,6 +127,9 @@ public class RagSearchService {
                         (Integer) rs.getObject("unit_version")),
                 params.toArray());
 
+        if (hybrid != null && hybrid.enabled()) {
+            results = hybrid.augment(organizationId, question, vectorLiteral, results);
+        }
         metrics.recordRagQuery(System.currentTimeMillis() - start);
         log.debug("RAG search complete — org: {}, results: {}, totalElapsed: {}ms",
                 organizationId, results.size(), System.currentTimeMillis() - start);
