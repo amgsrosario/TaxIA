@@ -120,6 +120,7 @@ export function CapturePage() {
         <br />
         Endereço: <code>{overview.sourceBaseUrl}</code> · anfitriões autorizados: {overview.allowedHosts.join(", ")}
         {!overview.collectionEnabled && <><br />A recolha está desligada nesta instalação.</>}
+        {!overview.collectionAllowedHere && <><br />A recolha da fonte real só corre na organização dedicada à recolha real.</>}
       </div>
       <p className="muted">
         Tudo o que é adquirido entra no circuito comum de curadoria como conhecimento <em>não validado</em>. Nenhum
@@ -132,7 +133,7 @@ export function CapturePage() {
 
       <section>
         <h2>1. Recolha</h2>
-        <button disabled={busy || !overview.collectionEnabled} onClick={collect}>
+        <button disabled={busy || !overview.collectionEnabled || !overview.collectionAllowedHere} onClick={collect}>
           Executar recolha
         </button>{" "}
         {simulated && overview.simulatedSourceState !== null && (
@@ -215,7 +216,7 @@ export function CapturePage() {
             {visible.map((i) => (
               <Fragment key={i.id}>
                 <tr onClick={() => setOpen(open === i.id ? null : i.id)} style={{ cursor: "pointer" }}>
-                  <td>{i.officialFaqId}{!i.current && " (versão anterior)"}</td>
+                  <td>{i.officialFaqId}{!i.current && " (versão anterior)"}{i.simulated && " · SIMULADO"}</td>
                   <td>{i.question}</td>
                   <td>{STATUS_LABEL[i.ingestionStatus] ?? i.ingestionStatus}{i.consecutiveMisses > 0 && ` · ausências: ${i.consecutiveMisses}`}</td>
                   <td>{fmt(i.fetchedAt)}</td>

@@ -357,7 +357,7 @@ export type CaptureScheduleStatus = {
   runsDone: number; skippedOverlap: number; lastStart: string | null; lastOutcome: string;
 };
 export type CaptureOverview = {
-  sourceMode: "SIMULADO" | "REAL"; sourceLabel: string; sourceBaseUrl: string; allowedHosts: string[];
+  sourceMode: "SIMULADO" | "REAL"; sourceLabel: string; collectionAllowedHere: boolean; sourceBaseUrl: string; allowedHosts: string[];
   collectionEnabled: boolean; collectSourceSystem: string; importSources: string[];
   schedule: CaptureScheduleStatus; simulatedSourceState: number | null; recentRuns: CaptureRunView[];
 };
@@ -370,7 +370,7 @@ export type CaptureAcquiredItem = {
   sourceUrl: string; sourceTitle: string | null; fetchedAt: string; lastSeenAt: string; contentHash: string;
   ingestionStatus: string; current: boolean; sourceChanged: boolean; sourceRemoved: boolean;
   consecutiveMisses: number; previousVersionId: string | null; legalReferences: string | null;
-  circuit: CaptureCircuitEntry | null;
+  simulated: boolean; circuit: CaptureCircuitEntry | null;
 };
 export type CaptureRunResult = {
   runId: string; status: string;

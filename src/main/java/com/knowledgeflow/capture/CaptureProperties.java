@@ -14,10 +14,17 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param importSources    origens ({@code sourceSystem}) das importações em massa a apresentar
  * @param schedule         recolha periódica (desligada por omissão)
  * @param simulatedSource  controlo da fonte simulada local (só ensaio)
+ * @param realOrganizationId com {@code sourceMode=REAL}: única organização em que a recolha pode correr (isola o
+ *                         adquirido real do conjunto fictício e do conhecimento validado de outras organizações)
  */
 @ConfigurationProperties(prefix = "knowledgeflow.capture")
 public record CaptureProperties(SourceMode sourceMode, List<String> importSources, Schedule schedule,
-        SimulatedSource simulatedSource) {
+        SimulatedSource simulatedSource, UUID realOrganizationId) {
+
+    public CaptureProperties(SourceMode sourceMode, List<String> importSources, Schedule schedule,
+            SimulatedSource simulatedSource) {
+        this(sourceMode, importSources, schedule, simulatedSource, null);
+    }
 
     public enum SourceMode { SIMULADO, REAL }
 

@@ -39,4 +39,20 @@ class CaptureRunGateTest {
         t.join();
         assertThat(gate.exclusive(a, () -> "a3")).isEqualTo(Optional.of("a3"));
     }
+
+    @Test
+    void fonteRealSoNaOrganizacaoDedicada() {
+        JdbcDataSource h2 = new JdbcDataSource();
+        h2.setURL("jdbc:h2:mem:gate2;DB_CLOSE_DELAY=-1");
+        UUID real = UUID.randomUUID();
+        CaptureProperties p = new CaptureProperties(CaptureProperties.SourceMode.REAL, null, null, null, real);
+        CaptureRunGate gate = new CaptureRunGate(mock(AtFaqImportService.class), h2, p);
+        assertThat(gate.exclusive(real, () -> "ok")).isEqualTo(Optional.of("ok"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gate.exclusive(UUID.randomUUID(), () -> "x"))
+                .isInstanceOf(com.knowledgeflow.common.error.BusinessException.class)
+                .hasMessageContaining("organização dedicada");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CaptureRunGate(mock(AtFaqImportService.class), h2,
+                new CaptureProperties(CaptureProperties.SourceMode.REAL, null, null, null, null)))
+                .isInstanceOf(IllegalStateException.class);
+    }
 }

@@ -69,7 +69,7 @@ public class CaptureController {
 
     // ── Visão geral ────────────────────────────────────────────────────────────────────────────────────────────
 
-    public record Overview(String sourceMode, String sourceLabel, String sourceBaseUrl, List<String> allowedHosts,
+    public record Overview(String sourceMode, String sourceLabel, boolean collectionAllowedHere, String sourceBaseUrl, List<String> allowedHosts,
             boolean collectionEnabled, String collectSourceSystem, List<String> importSources,
             CaptureScheduler.Status schedule, Integer simulatedSourceState, List<RunView> recentRuns) {}
 
@@ -84,8 +84,11 @@ public class CaptureController {
                 .map(CaptureController::view).toList();
         String label = properties.sourceMode() == CaptureProperties.SourceMode.SIMULADO
                 ? "SIMULADO — conjunto experimental fictício servido localmente; não é conteúdo da AT"
-                : "REAL — fonte autorizada";
-        return new Overview(properties.sourceMode().name(), label, atFaq.getBaseUrl(), atFaq.getAllowedHosts(),
+                : "REAL — Portal das Finanças (AT), recolha autorizada (D2, 29/12/2026); reprodução com a fonte citada e"
+                        + " para fins não comerciais";
+        boolean allowedHere = properties.sourceMode() != CaptureProperties.SourceMode.REAL
+                || org.equals(properties.realOrganizationId());
+        return new Overview(properties.sourceMode().name(), label, allowedHere, atFaq.getBaseUrl(), atFaq.getAllowedHosts(),
                 atFaq.isEnabled(), atFaq.getSourceSystem(), properties.importSources(), scheduler.status(),
                 simulatedState(), recent);
     }
@@ -115,7 +118,7 @@ public class CaptureController {
             String sourceUrl, String sourceTitle, OffsetDateTime fetchedAt, OffsetDateTime lastSeenAt,
             String contentHash, String ingestionStatus, boolean current, boolean sourceChanged,
             boolean sourceRemoved, int consecutiveMisses, UUID previousVersionId, String legalReferences,
-            CircuitEntry circuit) {}
+            boolean simulated, CircuitEntry circuit) {}
 
     /** Entrada no circuito comum de tratamento e validação. */
     public record CircuitEntry(UUID qaId, String sourceSystem, String externalKey, String question,
@@ -135,9 +138,19 @@ public class CaptureController {
                     r.getAnswerRaw(), r.getSourceUrl(), r.getSourceTitle(), r.getFetchedAt(), r.getLastSeenAt(),
                     r.getContentHash(), r.getIngestionStatus().name(), !r.isSuperseded(), r.isSourceChanged(),
                     r.isSourceRemoved(), r.getConsecutiveMissCount(), r.getPreviousVersionId(),
-                    r.getDetectedLegalReferences(), qa == null ? null : entry(qa)));
+                    r.getDetectedLegalReferences(), simulated(r.getSourceUrl()), qa == null ? null : entry(qa)));
         }
         return out;
+    }
+
+    /** Recolhido da fonte simulada local (127.0.0.1/localhost): conteúdo fictício. */
+    static boolean simulated(String url) {
+        try {
+            String host = URI.create(url).getHost();
+            return "127.0.0.1".equals(host) || "localhost".equals(host);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Tudo o que entrou no circuito comum pela recolha ou pela importação em massa. */

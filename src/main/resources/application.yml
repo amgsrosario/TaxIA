@@ -113,6 +113,7 @@ knowledgeflow:
       acting-user-id: ${KF_CAPTURE_SCHEDULE_ACTING_USER_ID:}
     simulated-source:
       control-url: ${KF_CAPTURE_SIMULATED_CONTROL_URL:}
+    real-organization-id: ${KF_CAPTURE_REAL_ORGANIZATION_ID:}
   ai:
     primary-provider: ${AI_PRIMARY_PROVIDER:anthropic}
     http:

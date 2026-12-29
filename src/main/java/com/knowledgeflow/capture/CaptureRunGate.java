@@ -33,13 +33,26 @@ public class CaptureRunGate {
 
     private final AtFaqImportService importService;
     private final DataSource dataSource;
+    private final CaptureProperties properties;
     /** Bloqueio do processo por organização (a exclusão PostgreSQL também é por organização). */
     private final java.util.concurrent.ConcurrentHashMap<UUID, ReentrantLock> locals =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    public CaptureRunGate(AtFaqImportService importService, DataSource dataSource) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public CaptureRunGate(AtFaqImportService importService, DataSource dataSource, CaptureProperties properties) {
         this.importService = importService;
         this.dataSource = dataSource;
+        this.properties = properties;
+        if (properties != null && properties.sourceMode() == CaptureProperties.SourceMode.REAL
+                && properties.realOrganizationId() == null) {
+            throw new IllegalStateException("knowledgeflow.capture: com source-mode=REAL é obrigatório"
+                    + " real-organization-id (organização dedicada à recolha real)");
+        }
+    }
+
+    /** Testes: sem propriedades (fonte simulada). */
+    public CaptureRunGate(AtFaqImportService importService, DataSource dataSource) {
+        this(importService, dataSource, null);
     }
 
     /** Recolha incremental (importação para o circuito comum), ou vazio se já houver uma em curso. */
@@ -50,6 +63,12 @@ public class CaptureRunGate {
 
     /** Corre {@code work} em exclusão com qualquer outra recolha da organização; vazio se não obtiver a exclusão. */
     public <T> Optional<T> exclusive(UUID organizationId, Supplier<T> work) {
+        if (properties != null && properties.sourceMode() == CaptureProperties.SourceMode.REAL
+                && !organizationId.equals(properties.realOrganizationId())) {
+            throw new com.knowledgeflow.common.error.BusinessException(
+                    com.knowledgeflow.common.error.ApiErrorCode.FORBIDDEN,
+                    "A recolha da fonte real só corre na organização dedicada à recolha real");
+        }
         ReentrantLock local = locals.computeIfAbsent(organizationId, k -> new ReentrantLock());
         if (!local.tryLock()) {
             return Optional.empty();
