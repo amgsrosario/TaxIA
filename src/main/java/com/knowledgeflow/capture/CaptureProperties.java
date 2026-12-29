@@ -44,6 +44,7 @@ public record CaptureProperties(SourceMode sourceMode, List<String> importSource
     /** @param controlUrl endereço local de controlo da fonte simulada (vazio = sem controlo) */
     public record SimulatedSource(String controlUrl) {}
 
+    @org.springframework.boot.context.properties.bind.ConstructorBinding
     public CaptureProperties {
         sourceMode = sourceMode == null ? SourceMode.SIMULADO : sourceMode;
         importSources = importSources == null || importSources.isEmpty() ? List.of("kf-cap-01-importacao")
