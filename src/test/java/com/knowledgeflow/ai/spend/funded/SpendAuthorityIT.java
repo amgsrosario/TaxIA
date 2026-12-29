@@ -466,4 +466,26 @@ class SpendAuthorityIT {
         assertThat(s.failedUsd()).isEqualByComparingTo(s.committedUsd());
         assertThat(s.requests()).isEqualTo(2);
     }
+
+    // ── Percurso completo: fornecedor Anthropic real (chave falsa) + autoridade real ──────────────────────────
+
+    @Test
+    void fornecedorRecusaAntesDoEnvioQuandoOEnvelopeNaoChega() {
+        // Disponível 0,001 USD; o pedido mais pequeno reserva ≥ 64 + bytes de entrada e 1024 de saída (> 0,005).
+        JdbcSpendAuthority a = authority("0.001", 100, 10_000, 2048);
+        var props = new com.knowledgeflow.ai.AIProperties("anthropic", Map.of("anthropic",
+                new com.knowledgeflow.ai.AIProperties.ProviderConfig(true, "sk-ant-chave-falsa-sem-valor", MODEL, 1024)));
+        var http = new com.knowledgeflow.ai.AIHttpProperties(null, null,
+                new com.knowledgeflow.ai.AIHttpProperties.Retry(3, java.time.Duration.ZERO));
+        var provider = new com.knowledgeflow.ai.provider.anthropic.AnthropicProvider(props, http, new SpendMeter(a),
+                true);
+        assertThat(provider.spendMetered()).isTrue();
+        assertThatThrownBy(() -> provider.generate(new AIRequest("sistema", "Pergunta de ensaio")))
+                .isInstanceOf(SpendRefusedException.class).hasMessageContaining("KF_FIN_CAP");
+        // Nada enviado: nenhuma reserva aceite, nenhuma falha de autenticação do fornecedor (a chave é falsa), e a
+        // recusa não é repetida pela política de repetições.
+        SpendAuthority.Status s = a.status();
+        assertThat(s.requests()).isZero();
+        assertThat(s.committedUsd()).isEqualByComparingTo("0");
+    }
 }
