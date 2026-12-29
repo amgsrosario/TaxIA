@@ -33,7 +33,9 @@ public class CaptureRunGate {
 
     private final AtFaqImportService importService;
     private final DataSource dataSource;
-    private final ReentrantLock local = new ReentrantLock();
+    /** Bloqueio do processo por organização (a exclusão PostgreSQL também é por organização). */
+    private final java.util.concurrent.ConcurrentHashMap<UUID, ReentrantLock> locals =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public CaptureRunGate(AtFaqImportService importService, DataSource dataSource) {
         this.importService = importService;
@@ -48,6 +50,7 @@ public class CaptureRunGate {
 
     /** Corre {@code work} em exclusão com qualquer outra recolha da organização; vazio se não obtiver a exclusão. */
     public <T> Optional<T> exclusive(UUID organizationId, Supplier<T> work) {
+        ReentrantLock local = locals.computeIfAbsent(organizationId, k -> new ReentrantLock());
         if (!local.tryLock()) {
             return Optional.empty();
         }
@@ -86,6 +89,6 @@ public class CaptureRunGate {
     }
 
     public boolean running() {
-        return local.isLocked();
+        return locals.values().stream().anyMatch(ReentrantLock::isLocked);
     }
 }
