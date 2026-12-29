@@ -224,6 +224,13 @@ class ConversationServiceTest {
     }
 
     @Test
+    void conversaExpiradaRecusadaNoAcessoENaVez() {
+        service.ageForTest(conv, ConversationService.TTL.plusMinutes(1));
+        assertThat(service.turn(ORG, conv, "olá", pipeline)).isEmpty();
+        assertThat(service.get(ORG, conv)).isEmpty();
+    }
+
+    @Test
     void conversaDeOutraOrganizacaoNaoEAcessivel() {
         assertThat(service.turn(UUID.randomUUID(), conv, "olá", pipeline)).isEmpty();
         assertThat(service.get(UUID.randomUUID(), conv)).isEmpty();

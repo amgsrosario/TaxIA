@@ -88,6 +88,8 @@ public class ConversationService {
         final UUID organizationId;
         final OffsetDateTime startedAt = OffsetDateTime.now(ZoneOffset.UTC);
         volatile OffsetDateTime touchedAt = startedAt;
+        /** Expirada e retirada: nenhuma vez em curso ou futura a pode usar (alterado só sob o monitor da conversa). */
+        boolean closed;
         String anchor;
         final Map<ApplicabilityMarker, FactView> facts = new EnumMap<>(ApplicabilityMarker.class);
         PendingQuestion pending;
@@ -134,9 +136,10 @@ public class ConversationService {
         if (c == null || !c.organizationId.equals(organizationId)) {
             return Optional.empty();
         }
-        if (c.touchedAt.isBefore(OffsetDateTime.now(ZoneOffset.UTC).minus(TTL))) {
-            conversations.remove(id, c);
-            return Optional.empty();
+        synchronized (c) {
+            if (closeIfExpired(c)) {
+                return Optional.empty();
+            }
         }
         return Optional.of(c);
     }
@@ -148,6 +151,10 @@ public class ConversationService {
         }
         Conversation c = found.get();
         synchronized (c) {
+            // Revalida sob o monitor: a conversa pode ter expirado entre a procura e aqui.
+            if (closeIfExpired(c)) {
+                return Optional.empty();
+            }
             c.touchedAt = OffsetDateTime.now(ZoneOffset.UTC);
             int number = c.turns.size() + 1;
             String norm = normalize(message);
@@ -344,12 +351,39 @@ public class ConversationService {
         }
     }
 
+    /** Sob o monitor da conversa: fecha e retira se expirou (ou já estava fechada). */
+    private boolean closeIfExpired(Conversation c) {
+        if (!c.closed && c.touchedAt.isBefore(OffsetDateTime.now(ZoneOffset.UTC).minus(TTL))) {
+            c.closed = true;
+        }
+        if (c.closed) {
+            conversations.remove(c.id, c);
+        }
+        return c.closed;
+    }
+
     private void evict() {
-        OffsetDateTime limit = OffsetDateTime.now(ZoneOffset.UTC).minus(TTL);
-        conversations.values().removeIf(c -> c.touchedAt.isBefore(limit));
+        for (Conversation c : List.copyOf(conversations.values())) {
+            synchronized (c) {
+                closeIfExpired(c);
+            }
+        }
         if (conversations.size() >= MAX_CONVERSATIONS) {
             conversations.values().stream().min(java.util.Comparator.comparing(c -> c.touchedAt))
-                    .ifPresent(c -> conversations.remove(c.id));
+                    .ifPresent(c -> {
+                        synchronized (c) {
+                            c.closed = true;
+                            conversations.remove(c.id, c);
+                        }
+                    });
+        }
+    }
+
+    /** Testes: faz a conversa parecer inactiva há mais do que o prazo de expiração. */
+    void ageForTest(UUID id, Duration by) {
+        Conversation c = conversations.get(id);
+        synchronized (c) {
+            c.touchedAt = c.touchedAt.minus(by);
         }
     }
 
