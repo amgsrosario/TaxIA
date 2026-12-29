@@ -28,14 +28,23 @@ public class AtFaqIngestionController {
     private final AtFaqImportService importService;
     private final AtFaqIngestionRunRepository runRepository;
     private final AuthenticatedUserContext authContext;
+    /** KF-CAP-01: as execuções que recolhem da fonte passam pela mesma exclusão que a captação e o agendamento. */
+    private final com.knowledgeflow.capture.CaptureRunGate gate;
 
     public AtFaqIngestionController(
             AtFaqImportService importService,
             AtFaqIngestionRunRepository runRepository,
-            AuthenticatedUserContext authContext) {
+            AuthenticatedUserContext authContext,
+            com.knowledgeflow.capture.CaptureRunGate gate) {
         this.importService = importService;
         this.runRepository = runRepository;
         this.authContext = authContext;
+        this.gate = gate;
+    }
+
+    private <T> T exclusive(java.util.UUID organizationId, java.util.function.Supplier<T> work) {
+        return gate.exclusive(organizationId, work).orElseThrow(() -> new BusinessException(ApiErrorCode.CONFLICT,
+                "Já há uma recolha em curso; a nova não foi iniciada"));
     }
 
     /** Optional per-run limits — they can only tighten the configured maximums. */
@@ -55,23 +64,23 @@ public class AtFaqIngestionController {
     @PostMapping("/discover")
     public AtFaqRunResult discover() {
         AuthenticatedUser user = authContext.getRequiredUser();
-        return importService.discover(user.organizationId(), user.userId());
+        return exclusive(user.organizationId(), () -> importService.discover(user.organizationId(), user.userId()));
     }
 
     @PostMapping("/dry-run")
     public AtFaqRunResult dryRun(@RequestBody(required = false) AtFaqRunRequest request) {
         AuthenticatedUser user = authContext.getRequiredUser();
-        return importService.dryRun(user.organizationId(), user.userId(),
+        return exclusive(user.organizationId(), () -> importService.dryRun(user.organizationId(), user.userId(),
                 request == null ? null : request.maxPages(),
-                request == null ? null : request.maxItems());
+                request == null ? null : request.maxItems()));
     }
 
     @PostMapping("/import")
     public AtFaqRunResult importRun(@RequestBody(required = false) AtFaqRunRequest request) {
         AuthenticatedUser user = authContext.getRequiredUser();
-        return importService.importRun(user.organizationId(), user.userId(),
+        return exclusive(user.organizationId(), () -> importService.importRun(user.organizationId(), user.userId(),
                 request == null ? null : request.maxPages(),
-                request == null ? null : request.maxItems());
+                request == null ? null : request.maxItems()));
     }
 
     @GetMapping("/runs/{id}")

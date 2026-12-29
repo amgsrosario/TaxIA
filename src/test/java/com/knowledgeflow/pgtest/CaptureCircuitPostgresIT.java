@@ -265,19 +265,38 @@ class CaptureCircuitPostgresIT {
 
     @Test
     @Order(6)
-    @DisplayName("Execuções sobrepostas recusadas; uma execução interrompida deixa de bloquear e a recolha retoma")
-    void overlapAndResume() {
-        UUID running = UUID.randomUUID();
-        OffsetDateTime now = OffsetDateTime.now();
-        jdbc.update("INSERT INTO at_faq_ingestion_runs (id, organization_id, mode, status, started_at, created_at,"
-                + " updated_at) VALUES (?, ?, 'IMPORT', 'RUNNING', ?, ?, ?)", running, org.getId(), now, now, now);
-        assertThatThrownBy(this::collect).isInstanceOf(BusinessException.class).hasMessageContaining("em curso");
-        // Interrompida há mais do que o tempo máximo de execução + 5 min: não bloqueia; a recolha retoma sem duplicar.
-        jdbc.update("UPDATE at_faq_ingestion_runs SET started_at = ? WHERE id = ?", now.minusHours(2), running);
+    @DisplayName("Exclusão atómica entre instâncias: com o bloqueio detido por outra sessão a recolha é recusada; libertado (fim ou morte do processo), retoma sem duplicar")
+    void overlapAndResume() throws Exception {
+        long key = com.knowledgeflow.capture.CaptureRunGate.key(org.getId());
+        javax.sql.DataSource ds = context.getBean(javax.sql.DataSource.class);
+        try (java.sql.Connection other = ds.getConnection()) { // outra instância (outra sessão da base)
+            try (var ps = other.prepareStatement("SELECT pg_try_advisory_lock(?)")) {
+                ps.setLong(1, key);
+                try (var rs = ps.executeQuery()) {
+                    rs.next();
+                    assertThat(rs.getBoolean(1)).isTrue();
+                }
+            }
+            assertThatThrownBy(this::collect).isInstanceOf(BusinessException.class).hasMessageContaining("em curso");
+            // O endpoint antigo da recolha passa pela mesma exclusão.
+            var legacy = new com.knowledgeflow.ingestion.atfaq.AtFaqIngestionController(
+                    context.getBean(com.knowledgeflow.ingestion.atfaq.AtFaqImportService.class),
+                    context.getBean(com.knowledgeflow.ingestion.atfaq.AtFaqIngestionRunRepository.class),
+                    authFor(), gate);
+            assertThatThrownBy(() -> legacy.importRun(null)).isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("em curso");
+        } // sessão fechada: o bloqueio liberta-se como se a outra instância tivesse terminado
         int before = controller.acquired().size();
         AtFaqRunResult r = collect();
         assertThat(r.status()).isEqualTo(AtFaqRunStatus.COMPLETED);
         assertThat(r.report().newItems()).isZero();
         assertThat(controller.acquired()).hasSize(before);
+    }
+
+    private AuthenticatedUserContext authFor() {
+        AuthenticatedUserContext auth = Mockito.mock(AuthenticatedUserContext.class);
+        Mockito.when(auth.getRequiredUser()).thenReturn(new AuthenticatedUser(adminId, org.getId(),
+                "cap01-admin@ensaio.test", List.of("ADMIN")));
+        return auth;
     }
 }
