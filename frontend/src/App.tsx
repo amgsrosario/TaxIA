@@ -3,6 +3,7 @@ import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { AdminUsersPage } from "./pages/AdminUsersPage";
 import { AskPage } from "./pages/AskPage";
+import { CapturePage } from "./pages/CapturePage";
 import { ForcedPasswordChangePage } from "./pages/ForcedPasswordChangePage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -34,6 +35,7 @@ export function App() {
         <Route path="/qa/:id" element={<QaDetailPage />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/admin/users" element={<AdminUsersPage />} />
+        <Route path="/captacao" element={<CapturePage />} />
         <Route path="*" element={<Navigate to="/qa" replace />} />
       </Route>
     </Routes>

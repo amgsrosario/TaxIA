@@ -48,6 +48,10 @@ public interface KnowledgeQuestionAnswerRepository extends JpaRepository<Knowled
 
     Page<KnowledgeQuestionAnswer> findByOrganizationId(UUID organizationId, Pageable pageable);
 
+    /** KF-CAP-01: conteúdos adquiridos por uma origem (recolha ou importação), por ordem de entrada. */
+    List<KnowledgeQuestionAnswer> findByOrganizationIdAndSourceSystemInOrderByCreatedAtAsc(
+            UUID organizationId, java.util.Collection<String> sourceSystems);
+
     Page<KnowledgeQuestionAnswer> findByOrganizationIdAndTopic(
             UUID organizationId, KnowledgeTopic topic, Pageable pageable);
 
