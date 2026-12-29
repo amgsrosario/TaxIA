@@ -1,0 +1,180 @@
+package com.knowledgeflow.ai.conversation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.knowledgeflow.ai.conversation.ConversationService.FactState;
+import com.knowledgeflow.ai.conversation.ConversationService.Outcome;
+import com.knowledgeflow.ai.conversation.ConversationService.Turn;
+import com.knowledgeflow.ai.grounding.CompositionProperties;
+import com.knowledgeflow.ai.grounding.GroundingProperties;
+import com.knowledgeflow.ai.grounding.scope.ApplicabilityMarkerDetector;
+import com.knowledgeflow.ai.grounding.scope.CandidateScope;
+import com.knowledgeflow.ai.grounding.scope.CandidateScopeLoader;
+import com.knowledgeflow.ai.grounding.scope.ConversationFacts;
+import com.knowledgeflow.ai.grounding.scope.FiscalScope;
+import com.knowledgeflow.ai.grounding.scope.FiscalScope.TaxDomain;
+import com.knowledgeflow.ai.grounding.scope.FiscalScopeClassifier;
+import com.knowledgeflow.ai.grounding.scope.FiscalScopeFilter;
+import com.knowledgeflow.ai.grounding.scope.ScopeCompatibilityGate;
+import com.knowledgeflow.ai.grounding.scope.ScopeGateProperties;
+import com.knowledgeflow.knowledge.enums.ApplicabilityMarker;
+import com.knowledgeflow.rag.RagSearchService;
+import com.knowledgeflow.rag.RagSearchService.RetrievedCase;
+import com.knowledgeflow.rag.RagSearchService.SourceKind;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * M1 — decisões da conversa com o filtro de âmbito, o classificador e o detector reais; só a recuperação e as regras
+ * das unidades são fixadas. Unidades fictícias, regras no vocabulário validado. Nenhuma chamada a modelos.
+ */
+class ConversationServiceTest {
+
+    static final UUID ORG = UUID.randomUUID();
+    static final UUID AIMI_UNIT = UUID.randomUUID();
+    static final UUID OTHER_UNIT = UUID.randomUUID();
+
+    final RagSearchService rag = mock(RagSearchService.class);
+    final CandidateScopeLoader loader = mock(CandidateScopeLoader.class);
+    final Map<UUID, CandidateScope> rules = new HashMap<>();
+    final List<String> pipelineQuestions = new ArrayList<>();
+    final List<ConversationFacts> pipelineFacts = new ArrayList<>();
+    List<RetrievedCase> retrieved = List.of();
+    ConversationService service;
+    UUID conv;
+
+    final ConversationService.AnswerPipeline pipeline = (question, cases) -> {
+        pipelineQuestions.add(question);
+        pipelineFacts.add(ConversationFacts.current());
+        return new ConversationService.AnswerResult("resposta governada", false, null);
+    };
+
+    static RetrievedCase unit(UUID id, String title, double similarity) {
+        return new RetrievedCase(title, title, "conteúdo validado fictício", similarity, SourceKind.KNOWLEDGE_QA, id,
+                "síntese", 1);
+    }
+
+    static FiscalScope domain(TaxDomain d) {
+        return new FiscalScope(Set.of(d), Set.of(), Set.of(), Set.of());
+    }
+
+    @BeforeEach
+    void setUp() {
+        when(loader.load(any())).thenAnswer(inv -> {
+            Map<UUID, CandidateScope> out = new HashMap<>();
+            for (Object id : (java.util.Collection<?>) inv.getArgument(0)) {
+                if (rules.containsKey(id)) {
+                    out.put((UUID) id, rules.get(id));
+                }
+            }
+            return out;
+        });
+        when(rag.findSimilar(any(), anyString())).thenAnswer(inv -> retrieved);
+        FiscalScopeFilter filter = new FiscalScopeFilter(loader, new FiscalScopeClassifier(),
+                new ApplicabilityMarkerDetector(), new ScopeCompatibilityGate(), new ScopeGateProperties(true));
+        service = new ConversationService(rag, filter, new FiscalScopeClassifier(), new ApplicabilityMarkerDetector(),
+                new GroundingProperties(true, 1, 1, 0.70, true, true), new CompositionProperties("governed", 0.70));
+        conv = service.start(ORG).id();
+        // Unidade AIMI: exige o contexto AIMI e exclui a renúncia à opção (como a regra validada da AT-FAQ-2721_v2).
+        rules.put(AIMI_UNIT, new CandidateScope(domain(TaxDomain.AIMI), Set.of(ApplicabilityMarker.CESSACAO_OPCAO),
+                Set.of(ApplicabilityMarker.AIMI)));
+        retrieved = List.of(unit(AIMI_UNIT, "Prazo da opção pela tributação conjunta em AIMI", 0.86));
+    }
+
+    private Turn say(String message) {
+        return service.turn(ORG, conv, message, pipeline).orElseThrow();
+    }
+
+    @Test
+    void factoEmFaltaDaPerguntaComplementarEmVezDeRespostaLimite() {
+        Turn t = say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        assertThat(t.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT);
+        assertThat(t.complementaryQuestion().marker()).isEqualTo(ApplicabilityMarker.AIMI);
+        assertThat(t.reply()).contains("Adicional ao IMI (AIMI)").contains("sim ou não");
+        assertThat(pipelineQuestions).isEmpty(); // nada é mobilizado antes de a aplicabilidade estar estabelecida
+    }
+
+    @Test
+    void esclarecimentoPositivoTornaAplicavelERespondeComOsFactos() {
+        say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        Turn t = say("Sim");
+        assertThat(t.outcome()).isEqualTo(Outcome.ANSWER);
+        assertThat(t.followUp()).isTrue();
+        assertThat(t.effectiveQuestion()).isEqualTo("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        assertThat(t.factsAfter()).singleElement().satisfies(f -> {
+            assertThat(f.marker()).isEqualTo(ApplicabilityMarker.AIMI);
+            assertThat(f.state()).isEqualTo(FactState.ESTABLISHED);
+        });
+        assertThat(pipelineFacts).singleElement()
+                .satisfies(f -> assertThat(f.affirmed()).containsExactly(ApplicabilityMarker.AIMI));
+    }
+
+    @Test
+    void esclarecimentoNegativoTornaInaplicavel() {
+        say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        Turn t = say("Não");
+        assertThat(t.outcome()).isEqualTo(Outcome.NOT_APPLICABLE);
+        assertThat(t.reply()).contains("não se aplica").contains("AIMI");
+        assertThat(pipelineQuestions).isEmpty();
+    }
+
+    @Test
+    void factoDeclaradoNaPerguntaRespondeDirectamente() {
+        Turn t = say("Qual é o prazo para exercer a opção pela tributação conjunta em AIMI?");
+        assertThat(t.outcome()).isEqualTo(Outcome.ANSWER);
+        assertThat(t.factsAfter()).singleElement()
+                .satisfies(f -> assertThat(f.state()).isEqualTo(FactState.DECLARED));
+    }
+
+    @Test
+    void seguimentoComFactoQueExcluiAUnidade() {
+        say("Qual é o prazo para exercer a opção pela tributação conjunta em AIMI?");
+        Turn t = say("E se eu quiser renunciar à opção?");
+        assertThat(t.followUp()).isTrue();
+        assertThat(t.effectiveQuestion()).startsWith("Qual é o prazo").endsWith("renunciar à opção?");
+        assertThat(t.outcome()).isEqualTo(Outcome.NOT_APPLICABLE);
+        assertThat(t.reply()).contains("exclui");
+    }
+
+    @Test
+    void semUnidadePertinenteEInsuficienciaDeConhecimento() {
+        retrieved = List.of(unit(AIMI_UNIT, "Prazo da opção pela tributação conjunta em AIMI", 0.40));
+        Turn t = say("Como se calcula a derrama municipal?");
+        assertThat(t.outcome()).isEqualTo(Outcome.KNOWLEDGE_INSUFFICIENT);
+        assertThat(pipelineQuestions).hasSize(1); // a resposta-limite é a do percurso governado
+    }
+
+    @Test
+    void factoContraditadoDeixaDeContarEVoltaASerPerguntado() {
+        rules.put(OTHER_UNIT, new CandidateScope(domain(TaxDomain.IVA), Set.of(),
+                Set.of(ApplicabilityMarker.ACTO_ISOLADO)));
+        retrieved = List.of(unit(OTHER_UNIT, "Dedução do IVA num acto isolado", 0.88));
+        Turn first = say("Pratiquei um acto isolado: posso deduzir o IVA suportado?");
+        assertThat(first.outcome()).isEqualTo(Outcome.ANSWER);
+        Turn second = say("Afinal não é um acto isolado.");
+        assertThat(second.factsAfter()).singleElement()
+                .satisfies(f -> assertThat(f.state()).isEqualTo(FactState.CONTRADICTED));
+        assertThat(second.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT);
+        assertThat(second.complementaryQuestion().marker()).isEqualTo(ApplicabilityMarker.ACTO_ISOLADO);
+        Turn third = say("Sim");
+        assertThat(third.factsAfter()).singleElement()
+                .satisfies(f -> assertThat(f.state()).isEqualTo(FactState.ESTABLISHED));
+        assertThat(third.outcome()).isEqualTo(Outcome.ANSWER);
+    }
+
+    @Test
+    void conversaDeOutraOrganizacaoNaoEAcessivel() {
+        assertThat(service.turn(UUID.randomUUID(), conv, "olá", pipeline)).isEmpty();
+        assertThat(service.get(UUID.randomUUID(), conv)).isEmpty();
+    }
+}

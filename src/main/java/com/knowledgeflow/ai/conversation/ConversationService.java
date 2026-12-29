@@ -1,0 +1,330 @@
+package com.knowledgeflow.ai.conversation;
+
+import com.knowledgeflow.ai.grounding.CompositionProperties;
+import com.knowledgeflow.ai.grounding.GroundingProperties;
+import com.knowledgeflow.ai.grounding.scope.ApplicabilityMarkerDetector;
+import com.knowledgeflow.ai.grounding.scope.ConversationFacts;
+import com.knowledgeflow.ai.grounding.scope.FiscalScope;
+import com.knowledgeflow.ai.grounding.scope.FiscalScopeClassifier;
+import com.knowledgeflow.ai.grounding.scope.FiscalScopeFilter;
+import com.knowledgeflow.ai.grounding.scope.ScopeReason;
+import com.knowledgeflow.knowledge.enums.ApplicabilityMarker;
+import com.knowledgeflow.rag.RagSearchService;
+import com.knowledgeflow.rag.RagSearchService.RetrievedCase;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/**
+ * M1 — consulta governada conversacional (experimental).
+ * <p>
+ * Em cada vez da conversa, antes de qualquer resposta, distingue:
+ * <ul>
+ *   <li><b>insuficiência de conhecimento</b>: nenhuma unidade validada pertinente;</li>
+ *   <li><b>insuficiência de factos</b>: há unidade pertinente, mas falta um facto que a sua regra de aplicabilidade
+ *       exige (REQUIRES) — pergunta-se esse facto, em vez de responder ou de dar uma resposta-limite;</li>
+ *   <li><b>inaplicabilidade</b>: a unidade pertinente está excluída pelos factos (EXCLUDES) ou exige um facto que o
+ *       utilizador negou;</li>
+ *   <li><b>resposta</b>: há unidade pertinente e aplicável com os factos conhecidos — segue para o percurso governado
+ *       existente (composição, verificação, projecção), com os factos esclarecidos.</li>
+ * </ul>
+ * Os factos são só os do vocabulário validado de aplicabilidade ({@link ApplicabilityMarker}): não se introduzem
+ * condições materiais. Cada facto tem estado: declarado (na pergunta), estabelecido (resposta a uma pergunta
+ * complementar), negado, contraditado (afirmado e negado em vezes diferentes: deixa de contar e volta a ser perguntado)
+ * ou por esclarecer. A recuperação de uma unidade não basta para a mobilizar: só segue se for aplicável.
+ */
+@Service
+public class ConversationService {
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationService.class);
+    static final Duration TTL = Duration.ofHours(2);
+    static final int MAX_CONVERSATIONS = 500;
+
+    public enum FactState { DECLARED, ESTABLISHED, DENIED, CONTRADICTED }
+
+    public enum Outcome { ANSWER, FACTS_INSUFFICIENT, NOT_APPLICABLE, KNOWLEDGE_INSUFFICIENT }
+
+    public record FactView(ApplicabilityMarker marker, String label, FactState state, int turn, String evidence) {}
+
+    public record PendingQuestion(ApplicabilityMarker marker, UUID unitId, String unitTitle, String text) {}
+
+    public record UnitDecision(UUID unitId, String title, double similarity, String decision,
+            List<String> missingFacts) {}
+
+    public record Turn(int number, OffsetDateTime at, String message, String effectiveQuestion, boolean followUp,
+            Outcome outcome, String reply, PendingQuestion complementaryQuestion, List<FactView> factsAfter,
+            List<UnitDecision> units, Object answer) {}
+
+    public record ConversationView(UUID id, OffsetDateTime startedAt, String anchorQuestion, List<FactView> facts,
+            PendingQuestion pending, List<Turn> turns) {}
+
+    /** Percurso de resposta existente, corrido com os factos da conversa visíveis ao filtro de âmbito. */
+    public interface AnswerPipeline extends BiFunction<String, List<RetrievedCase>, AnswerResult> {}
+
+    public record AnswerResult(String reply, boolean limit, Object payload) {}
+
+    private static final class Conversation {
+        final UUID id = UUID.randomUUID();
+        final UUID organizationId;
+        final OffsetDateTime startedAt = OffsetDateTime.now(ZoneOffset.UTC);
+        volatile OffsetDateTime touchedAt = startedAt;
+        String anchor;
+        final Map<ApplicabilityMarker, FactView> facts = new EnumMap<>(ApplicabilityMarker.class);
+        PendingQuestion pending;
+        final List<Turn> turns = new ArrayList<>();
+
+        Conversation(UUID organizationId) {
+            this.organizationId = organizationId;
+        }
+    }
+
+    private static final Pattern YES = Pattern.compile("^(sim|s|correcto|certo|exacto|afirmativo|confirmo)\\b.*");
+    private static final Pattern NO = Pattern.compile("^(nao|n|negativo|de modo nenhum|nada disso)\\b.*");
+
+    private final Map<UUID, Conversation> conversations = new ConcurrentHashMap<>();
+    private final RagSearchService rag;
+    private final FiscalScopeFilter scopeFilter;
+    private final FiscalScopeClassifier classifier;
+    private final ApplicabilityMarkerDetector detector;
+    private final double relevanceFloor;
+
+    public ConversationService(RagSearchService rag, FiscalScopeFilter scopeFilter, FiscalScopeClassifier classifier,
+            ApplicabilityMarkerDetector detector, GroundingProperties grounding, CompositionProperties composition) {
+        this.rag = rag;
+        this.scopeFilter = scopeFilter;
+        this.classifier = classifier;
+        this.detector = detector;
+        this.relevanceFloor = composition != null && composition.governed() && composition.minimumScore() != null
+                ? composition.minimumScore() : grounding.minimumRelevanceScore();
+    }
+
+    public ConversationView start(UUID organizationId) {
+        evict();
+        Conversation c = new Conversation(organizationId);
+        conversations.put(c.id, c);
+        return view(c);
+    }
+
+    public Optional<ConversationView> get(UUID organizationId, UUID id) {
+        return find(organizationId, id).map(this::view);
+    }
+
+    private Optional<Conversation> find(UUID organizationId, UUID id) {
+        Conversation c = conversations.get(id);
+        return c == null || !c.organizationId.equals(organizationId) ? Optional.empty() : Optional.of(c);
+    }
+
+    public Optional<Turn> turn(UUID organizationId, UUID id, String message, AnswerPipeline pipeline) {
+        Optional<Conversation> found = find(organizationId, id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        Conversation c = found.get();
+        synchronized (c) {
+            c.touchedAt = OffsetDateTime.now(ZoneOffset.UTC);
+            int number = c.turns.size() + 1;
+            String norm = normalize(message);
+
+            // 1. Resposta a uma pergunta complementar pendente?
+            boolean answeredPending = false;
+            if (c.pending != null && (YES.matcher(norm).matches() || NO.matcher(norm).matches())) {
+                boolean yes = YES.matcher(norm).matches();
+                record(c, c.pending.marker(), yes ? FactState.ESTABLISHED : FactState.DENIED, number, message, true);
+                answeredPending = true;
+            }
+
+            // 2. Factos declarados ou negados na própria mensagem (vocabulário validado, detecção determinística).
+            FiscalScope messageScope = classifier.classify(message);
+            Set<ApplicabilityMarker> present = detector.detect(message, messageScope);
+            Set<ApplicabilityMarker> affirmed = detector.detectAffirmed(message, messageScope);
+            for (ApplicabilityMarker m : affirmed) {
+                if (!(answeredPending && m == c.pending.marker())) {
+                    record(c, m, FactState.DECLARED, number, message, false);
+                }
+            }
+            for (ApplicabilityMarker m : present) {
+                if (!affirmed.contains(m) && m.requirable()) {
+                    record(c, m, FactState.DENIED, number, message, false);
+                }
+            }
+
+            // 3. Continuidade: pergunta de referência e pergunta efectiva.
+            boolean followUp;
+            String effective;
+            if (answeredPending || (c.anchor != null && isFollowUp(norm, messageScope, c.anchor))) {
+                followUp = true;
+                effective = answeredPending ? c.anchor : c.anchor + " " + message;
+            } else {
+                followUp = false;
+                c.anchor = message;
+                effective = message;
+            }
+            c.pending = null;
+
+            ConversationFacts facts = factsOf(c);
+            Turn t = facts.apply(() -> decide(c, number, message, effective, followUp, facts, pipeline));
+            c.turns.add(t);
+            log.info("M1 conversa {} vez {}: {} (factos {})", c.id, number, t.outcome(), facts);
+            return Optional.of(t);
+        }
+    }
+
+    private Turn decide(Conversation c, int number, String message, String effective, boolean followUp,
+            ConversationFacts facts, AnswerPipeline pipeline) {
+        List<RetrievedCase> retrieved = rag.findSimilar(c.organizationId, effective);
+        List<RetrievedCase> relevant = retrieved.stream()
+                .filter(r -> Double.isFinite(r.similarity()) && r.similarity() >= relevanceFloor).toList();
+        FiscalScopeFilter.FilterOutcome scope = scopeFilter.filterDetailed(effective, relevant);
+        List<UnitDecision> units = new ArrayList<>();
+        for (RetrievedCase r : relevant) {
+            if (r.sourceQaId() == null) {
+                continue;
+            }
+            Set<ApplicabilityMarker> missing = scope.missingRequiredByQa().getOrDefault(r.sourceQaId(), Set.of());
+            ScopeReason reason = scope.reasonByQa().get(r.sourceQaId());
+            units.add(new UnitDecision(r.sourceQaId(), r.title(), r.similarity(),
+                    reason == null ? "—" : reason.name(), missing.stream().map(ApplicabilityMarker::label).toList()));
+        }
+
+        boolean anyKept = scope.kept().stream().anyMatch(k -> k.sourceQaId() != null);
+        if (anyKept) {
+            AnswerResult a = pipeline.apply(effective, retrieved);
+            return new Turn(number, now(), message, effective, followUp, Outcome.ANSWER, a.reply(), null,
+                    factViews(c), units, a.payload());
+        }
+
+        // Unidade pertinente cujo único impedimento é um facto exigido ainda não esclarecido.
+        for (RetrievedCase r : relevant) {
+            if (r.sourceQaId() == null
+                    || scope.reasonByQa().get(r.sourceQaId()) != ScopeReason.APPLICABILITY_CONTEXT_MISSING) {
+                continue;
+            }
+            Set<ApplicabilityMarker> missing = scope.missingRequiredByQa().getOrDefault(r.sourceQaId(), Set.of());
+            Optional<ApplicabilityMarker> denied = missing.stream().filter(facts.negated()::contains).findFirst();
+            if (denied.isPresent()) {
+                String reply = "O conhecimento validado «" + r.title() + "» não se aplica: exige «"
+                        + denied.get().label() + "», e indicou que essa condição não se verifica.";
+                return new Turn(number, now(), message, effective, followUp, Outcome.NOT_APPLICABLE, reply, null,
+                        factViews(c), units, null);
+            }
+            Optional<ApplicabilityMarker> ask = missing.stream().findFirst();
+            if (ask.isPresent()) {
+                PendingQuestion q = new PendingQuestion(ask.get(), r.sourceQaId(), r.title(),
+                        "Para saber se o conhecimento validado «" + r.title() + "» se aplica ao seu caso, preciso de"
+                                + " confirmar um facto: a situação diz respeito a «" + ask.get().label()
+                                + "»? (responda sim ou não)");
+                c.pending = q;
+                return new Turn(number, now(), message, effective, followUp, Outcome.FACTS_INSUFFICIENT, q.text(), q,
+                        factViews(c), units, null);
+            }
+        }
+
+        // Unidade pertinente excluída pelos factos.
+        for (RetrievedCase r : relevant) {
+            if (r.sourceQaId() != null
+                    && scope.reasonByQa().get(r.sourceQaId()) == ScopeReason.APPLICABILITY_EXCLUDED) {
+                String reply = "O conhecimento validado «" + r.title() + "» foi encontrado, mas não se aplica: a regra"
+                        + " de aplicabilidade validada exclui a situação indicada.";
+                return new Turn(number, now(), message, effective, followUp, Outcome.NOT_APPLICABLE, reply, null,
+                        factViews(c), units, null);
+            }
+        }
+
+        // Sem unidade pertinente aplicável nem facto a esclarecer: o percurso governado devolve a resposta-limite.
+        AnswerResult limit = pipeline.apply(effective, retrieved);
+        return new Turn(number, now(), message, effective, followUp, Outcome.KNOWLEDGE_INSUFFICIENT, limit.reply(),
+                null, factViews(c), units, limit.payload());
+    }
+
+    /** Uma mensagem curta, sem imposto próprio diferente do da pergunta de referência, continua a conversa. */
+    private boolean isFollowUp(String norm, FiscalScope messageScope, String anchor) {
+        FiscalScope anchorScope = classifier.classify(anchor);
+        boolean ownDifferentDomain = !messageScope.domains().isEmpty()
+                && messageScope.domains().stream().noneMatch(anchorScope.domains()::contains);
+        if (ownDifferentDomain) {
+            return false;
+        }
+        int words = norm.isBlank() ? 0 : norm.split("\\s+").length;
+        return words <= 12 || norm.startsWith("e ") || norm.startsWith("e se") || norm.startsWith("mas ");
+    }
+
+    /**
+     * Regista um facto. Uma resposta explícita a uma pergunta complementar ({@code fromAnswer}) fixa o estado
+     * (estabelecido ou negado) e resolve uma contradição anterior. Fora disso, afirmar o que antes se negou — ou negar o
+     * que antes se afirmou — torna o facto contraditado: deixa de contar e volta a ser perguntado.
+     */
+    private void record(Conversation c, ApplicabilityMarker m, FactState state, int turn, String evidence,
+            boolean fromAnswer) {
+        FactView prev = c.facts.get(m);
+        FactState next = state;
+        if (!fromAnswer && prev != null) {
+            boolean prevPositive = prev.state() == FactState.DECLARED || prev.state() == FactState.ESTABLISHED;
+            boolean prevNegative = prev.state() == FactState.DENIED;
+            boolean nowPositive = state == FactState.DECLARED;
+            if ((prevPositive && !nowPositive) || (prevNegative && nowPositive)
+                    || prev.state() == FactState.CONTRADICTED) {
+                next = FactState.CONTRADICTED;
+            } else if (prev.state() == FactState.ESTABLISHED) {
+                next = FactState.ESTABLISHED; // repetir o que já foi confirmado não o rebaixa
+            }
+        }
+        c.facts.put(m, new FactView(m, m.label(), next, turn, evidence));
+    }
+
+    private static ConversationFacts factsOf(Conversation c) {
+        Set<ApplicabilityMarker> yes = EnumSet.noneOf(ApplicabilityMarker.class);
+        Set<ApplicabilityMarker> no = EnumSet.noneOf(ApplicabilityMarker.class);
+        for (FactView f : c.facts.values()) {
+            switch (f.state()) {
+                case DECLARED, ESTABLISHED -> yes.add(f.marker());
+                case DENIED -> no.add(f.marker());
+                case CONTRADICTED -> { /* não conta: volta a ser perguntado */ }
+            }
+        }
+        return new ConversationFacts(yes, no);
+    }
+
+    private static List<FactView> factViews(Conversation c) {
+        return List.copyOf(c.facts.values());
+    }
+
+    private ConversationView view(Conversation c) {
+        synchronized (c) {
+            return new ConversationView(c.id, c.startedAt, c.anchor, factViews(c), c.pending, List.copyOf(c.turns));
+        }
+    }
+
+    private void evict() {
+        OffsetDateTime limit = OffsetDateTime.now(ZoneOffset.UTC).minus(TTL);
+        conversations.values().removeIf(c -> c.touchedAt.isBefore(limit));
+        if (conversations.size() >= MAX_CONVERSATIONS) {
+            conversations.values().stream().min(java.util.Comparator.comparing(c -> c.touchedAt))
+                    .ifPresent(c -> conversations.remove(c.id));
+        }
+    }
+
+    private static OffsetDateTime now() {
+        return OffsetDateTime.now(ZoneOffset.UTC);
+    }
+
+    static String normalize(String s) {
+        String n = Normalizer.normalize(s == null ? "" : s, Normalizer.Form.NFD).replaceAll("\\p{M}", "");
+        return n.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    }
+}

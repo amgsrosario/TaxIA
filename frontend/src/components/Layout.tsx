@@ -29,6 +29,7 @@ export function Layout() {
         <div className="org">Org: {session?.organizationId ?? "—"}</div>
         <nav>
           {isAdmin && <NavLink to="/ask">Perguntar à TaxIA</NavLink>}
+          {isAdmin && <NavLink to="/conversa">Conversa (experimental)</NavLink>}
           <NavLink to="/qa">Conhecimento Q&amp;A</NavLink>
           {isAdmin && <NavLink to="/admin/users">Utilizadores</NavLink>}
           <NavLink to="/profile">Perfil</NavLink>
