@@ -76,9 +76,10 @@ public class JdbcSpendAuthority implements SpendAuthority {
     }
 
     private void verifyIdentity() {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT database, envelope_id FROM fin.identity()");
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT database, envelope_id, cap_usd FROM fin.identity()");
         boolean match = rows.stream().anyMatch(row -> expected.database().equals(row.get("database"))
-                && expected.envelopeId().equals(row.get("envelope_id")));
+                && expected.envelopeId().equals(row.get("envelope_id"))
+                && row.get("cap_usd") instanceof BigDecimal cap && cap.compareTo(expected.capUsd()) == 0);
         if (!match) {
             throw new SpendRefusedException("Autoridade financeira não verificada: esperado " + expected
                     + ", encontrado " + rows);

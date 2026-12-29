@@ -20,8 +20,8 @@ public interface SpendAuthority {
             int unsettledReservations, BigDecimal unsettledUsd, BigDecimal failedUsd, int requests, int maxRequests,
             String trippedReason) {}
 
-    /** Identificação da autoridade (base e envelope) verificada em cada operação. */
-    record Identity(String database, String envelopeId) {}
+    /** Identificação da autoridade (base, envelope e tecto exacto) verificada em cada operação. */
+    record Identity(String database, String envelopeId, BigDecimal capUsd) {}
 
     Identity expectedIdentity();
 

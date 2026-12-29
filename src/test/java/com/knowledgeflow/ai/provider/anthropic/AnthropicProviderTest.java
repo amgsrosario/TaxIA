@@ -94,7 +94,7 @@ class AnthropicProviderTest {
     void refusedReservationSendsNothing() {
         java.util.concurrent.atomic.AtomicInteger reserves = new java.util.concurrent.atomic.AtomicInteger();
         var authority = new com.knowledgeflow.ai.spend.funded.SpendAuthority() {
-            public Identity expectedIdentity() { return new Identity("db", "env"); }
+            public Identity expectedIdentity() { return new Identity("db", "env", java.math.BigDecimal.TEN); }
             public Reservation reserve(String p, String m, int in, int out, String purpose) {
                 reserves.incrementAndGet();
                 throw new com.knowledgeflow.ai.spend.SpendRefusedException("KF_FIN_CAP");

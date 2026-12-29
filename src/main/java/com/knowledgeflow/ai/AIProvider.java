@@ -34,6 +34,14 @@ public interface AIProvider {
         throw new UnsupportedOperationException("Provider sem chamada de tentativa única: " + providerId());
     }
 
+    /**
+     * Cada tentativa facturável deste fornecedor passa pelo controlo financeiro L6 ({@code SpendMeter}). Com
+     * {@code knowledgeflow.ai.spend.required=true}, um fornecedor facturável sem controlo impede o arranque.
+     */
+    default boolean spendMetered() {
+        return false;
+    }
+
     /** Modelo efectivamente pedido ao fornecedor (para o futuro cálculo de preço do L6); nulo se desconhecido. */
     default String model() {
         return null;

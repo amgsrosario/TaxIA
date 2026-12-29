@@ -24,14 +24,15 @@ public class SpendConfiguration {
     @ConditionalOnProperty(prefix = "knowledgeflow.ai.spend", name = "enabled", havingValue = "true")
     SpendMeter spendMeter(SpendProperties p) {
         HikariDataSource ds = financePool(p);
-        return new SpendMeter(new JdbcSpendAuthority(ds, new SpendAuthority.Identity(p.database(), p.envelope())),
+        return new SpendMeter(new JdbcSpendAuthority(ds, new SpendAuthority.Identity(p.database(), p.envelope(),
+                p.capUsd())),
                 ds);
     }
 
     static HikariDataSource financePool(SpendProperties p) {
         if (blank(p.url()) || blank(p.username()) || blank(p.password()) || blank(p.database())
-                || blank(p.envelope())) {
-            throw new AIConfigurationException("knowledgeflow.ai.spend: url, username, password, database e envelope"
+                || blank(p.envelope()) || p.capUsd() == null || p.capUsd().signum() <= 0) {
+            throw new AIConfigurationException("knowledgeflow.ai.spend: url, username, password, database, envelope e cap-usd"
                     + " são obrigatórios com enabled=true");
         }
         HikariConfig c = new HikariConfig();

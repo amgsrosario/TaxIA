@@ -132,6 +132,7 @@ knowledgeflow:
     password: ${KF_SPEND_PASSWORD:}
     database: ${KF_SPEND_DATABASE:kf_demo01_finance}
     envelope: ${KF_SPEND_ENVELOPE:KF-DEMO-01}
+    cap-usd: ${KF_SPEND_CAP_USD:40.00}
   rag:
     # M0: casos VALIDATED (knowledge_cases) na pesquisa RAG. Na knowledgeflow_pilot ficam sempre excluídos
     # (ValidatedCasesPolicy), seja qual for este valor.

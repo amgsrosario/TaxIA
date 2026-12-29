@@ -12,14 +12,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param password   palavra-passe do papel; nunca registada
  * @param database   nome esperado da base (verificado em cada operação)
  * @param envelope   envelope esperado (verificado em cada operação)
+ * @param capUsd     tecto exacto esperado do envelope (verificado em cada operação)
  */
 @ConfigurationProperties(prefix = "knowledgeflow.ai.spend")
 public record SpendProperties(boolean enabled, boolean required, String url, String username, String password,
-        String database, String envelope) {
+        String database, String envelope, java.math.BigDecimal capUsd) {
 
     @Override
     public String toString() {
         return "SpendProperties[enabled=" + enabled + ", required=" + required + ", url=" + url + ", username="
-                + username + ", database=" + database + ", envelope=" + envelope + "]";
+                + username + ", database=" + database + ", envelope=" + envelope + ", capUsd=" + capUsd + "]";
     }
 }

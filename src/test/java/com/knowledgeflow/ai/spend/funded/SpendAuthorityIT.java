@@ -82,9 +82,16 @@ class SpendAuthorityIT {
     }
 
     private JdbcSpendAuthority authority(String cap, int maxRequests, int maxIn, int maxOut) {
-        owner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests, max_input_tokens, max_output_tokens)"
-                + " VALUES (?, ?::numeric, ?, ?, ?)", envelope, cap, maxRequests, maxIn, maxOut);
-        return new JdbcSpendAuthority(appDs, new SpendAuthority.Identity("kf_demo01_finance", envelope));
+        return authority(cap, maxRequests, maxIn, maxOut, "0", 1000);
+    }
+
+    private JdbcSpendAuthority authority(String cap, int maxRequests, int maxIn, int maxOut, String margin,
+            int maxInFlight) {
+        owner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests, max_input_tokens, max_output_tokens,"
+                + " safety_margin_usd, max_in_flight) VALUES (?, ?::numeric, ?, ?, ?, ?::numeric, ?)",
+                envelope, cap, maxRequests, maxIn, maxOut, margin, maxInFlight);
+        return new JdbcSpendAuthority(appDs, new SpendAuthority.Identity("kf_demo01_finance", envelope,
+                new BigDecimal(cap)));
     }
 
     /** 1000 tokens de entrada (0,001 USD) + 1000 de saída (0,005 USD) = 0,006 USD por reserva. */
@@ -207,12 +214,19 @@ class SpendAuthorityIT {
     @Test
     void identidadeDiferenteRecusaSemOperar() {
         authority("10.00", 100, 10_000, 2048);
-        JdbcSpendAuthority wrongDb = new JdbcSpendAuthority(appDs, new SpendAuthority.Identity("outra_base", envelope));
+        BigDecimal cap = new BigDecimal("10.00");
+        JdbcSpendAuthority wrongDb = new JdbcSpendAuthority(appDs,
+                new SpendAuthority.Identity("outra_base", envelope, cap));
         JdbcSpendAuthority wrongEnv = new JdbcSpendAuthority(appDs,
-                new SpendAuthority.Identity("kf_demo01_finance", "INEXISTENTE"));
+                new SpendAuthority.Identity("kf_demo01_finance", "INEXISTENTE", cap));
+        // Envelope com o nome esperado mas tecto diferente do autorizado: recusado.
+        JdbcSpendAuthority wrongCap = new JdbcSpendAuthority(appDs,
+                new SpendAuthority.Identity("kf_demo01_finance", envelope, new BigDecimal("9.99")));
         assertThatThrownBy(() -> reserve(wrongDb)).isInstanceOf(SpendRefusedException.class)
                 .hasMessageContaining("não verificada");
         assertThatThrownBy(() -> reserve(wrongEnv)).isInstanceOf(SpendRefusedException.class);
+        assertThatThrownBy(() -> reserve(wrongCap)).isInstanceOf(SpendRefusedException.class)
+                .hasMessageContaining("não verificada");
         assertThat(owner.queryForObject("SELECT count(*) FROM fin.entry WHERE envelope_id = ?", Integer.class,
                 envelope)).isZero();
     }
@@ -248,15 +262,111 @@ class SpendAuthorityIT {
         Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
         a.settle(reserve(a), 400, 100, MODEL); // 0,0009
         a.fail(reserve(a), "timeout"); // 0,006 conservador
-        reserve(a); // por liquidar: fora do valor registado, contado à parte
         Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        // Facturado abaixo do registado: diferença registada, sem ajuste nem disparo.
         Map<String, Object> rec = owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, ?::numeric, 'consola')",
                 envelope, from, to, "0.0009");
         assertThat((BigDecimal) rec.get("ledger_usd")).isEqualByComparingTo("0.0069");
         assertThat((BigDecimal) rec.get("difference_usd")).isEqualByComparingTo("-0.006");
-        assertThat(rec.get("unsettled")).isEqualTo(1);
+        assertThat((BigDecimal) rec.get("adjustment_usd")).isEqualByComparingTo("0");
         assertThat(owner.queryForObject("SELECT count(*) FROM fin.entry WHERE envelope_id = ?"
                 + " AND reconciliation_id IS NOT NULL", Integer.class, envelope)).isEqualTo(2);
+        assertThat(a.status().trippedReason()).isNull();
+        // Período sobreposto: recusado.
+        assertThatThrownBy(() -> owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0, 'consola')", envelope,
+                from, to)).rootCause().hasMessageContaining("KF_FIN_OVERLAP");
+    }
+
+    @Test
+    void facturacaoAcimaDoRegistadoContaNoComprometidoEDisparaOEnvelope() {
+        JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
+        Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
+        a.settle(reserve(a), 400, 100, MODEL); // registado 0,0009
+        Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0.5, 'consola')", envelope, from, to);
+        SpendAuthority.Status s = a.status();
+        assertThat(s.committedUsd()).isEqualByComparingTo("0.5"); // 0,0009 + ajuste 0,4991
+        assertThat(s.trippedReason()).contains("facturação");
+        assertThatThrownBy(() -> reserve(a)).hasMessageContaining("KF_FIN_TRIPPED");
+    }
+
+    @Test
+    void reconciliacaoRecusaPeriodoComReservasPorLiquidar() {
+        JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
+        Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
+        reserve(a);
+        Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        assertThatThrownBy(() -> owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0, 'consola')", envelope,
+                from, to)).rootCause().hasMessageContaining("KF_FIN_UNSETTLED");
+    }
+
+    @Test
+    void margemDeSegurancaETentativasEmSimultaneo() {
+        JdbcSpendAuthority a = authority("0.020", 100, 10_000, 2048, "0.008", 2);
+        reserve(a);
+        reserve(a); // 0,012 = tecto 0,020 − margem 0,008
+        assertThatThrownBy(() -> reserve(a)).hasMessageContaining("KF_FIN_IN_FLIGHT");
+        newEnvelope();
+        JdbcSpendAuthority b = authority("0.020", 100, 10_000, 2048, "0.008", 10);
+        b.settle(reserve(b), 1000, 1000, MODEL);
+        b.settle(reserve(b), 1000, 1000, MODEL);
+        assertThatThrownBy(() -> reserve(b)).hasMessageContaining("KF_FIN_CAP"); // 0,018 > 0,012
+    }
+
+    @Test
+    void custoSemArredondamento() {
+        JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
+        SpendAuthority.Reservation r = a.reserve(PROVIDER, MODEL, 1, 1, "IT");
+        assertThat(r.reservedUsd()).isEqualByComparingTo("0.000006");
+        assertThat(a.settle(r, 1, 0, MODEL)).isEqualByComparingTo("0.000001");
+        SpendAuthority.Reservation r2 = a.reserve(PROVIDER, MODEL, 1, 1, "IT");
+        a.settle(r2, 0, 0, MODEL);
+        assertThat(a.status().settledUsd()).isEqualByComparingTo("0.000001");
+        // Um preço de 0,25 USD/MTok com 1 token dá 0,00000025 — não arredonda a zero.
+        owner.update("INSERT INTO fin.price VALUES (?, 'modelo-barato', 0.25, 0.25, 'teste')", PROVIDER);
+        assertThat(a.reserve(PROVIDER, "modelo-barato", 1, 1, "IT").reservedUsd()).isEqualByComparingTo("0.0000005");
+    }
+
+    @Test
+    void entradasSoMudamPelasTransicoesPermitidas() {
+        JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
+        SpendAuthority.Reservation r = reserve(a);
+        assertThatThrownBy(() -> owner.update("UPDATE fin.entry SET reserved_usd = 0 WHERE id = ?", r.id()))
+                .rootCause().hasMessageContaining("KF_FIN_IMMUTABLE");
+        a.settle(r, 10, 10, MODEL);
+        assertThatThrownBy(() -> owner.update("UPDATE fin.entry SET charged_usd = 0 WHERE id = ?", r.id()))
+                .rootCause().hasMessageContaining("KF_FIN_IMMUTABLE");
+        assertThatThrownBy(() -> owner.update("UPDATE fin.entry SET status = 'RESERVED' WHERE id = ?", r.id()))
+                .rootCause().hasMessageContaining("KF_FIN_IMMUTABLE");
+        for (String table : List.of("entry", "envelope", "price", "reconciliation")) {
+            assertThatThrownBy(() -> owner.execute("TRUNCATE fin." + table + " CASCADE"))
+                    .rootCause().hasMessageContaining("KF_FIN_IMMUTABLE");
+        }
+    }
+
+    @Test
+    void scriptDoEnvelopeConstituiOsQuarentaDolares() throws Exception {
+        // Base nova, só com os dois scripts operacionais: o envelope KF-DEMO-01 tem o tecto exacto de 40 USD.
+        try (PostgreSQLContainer<?> fresh = PgContainers.pgvector().withDatabaseName("kf_demo01_finance")) {
+            fresh.start();
+            try (Connection c = DriverManager.getConnection(fresh.getJdbcUrl(), fresh.getUsername(),
+                    fresh.getPassword()); Statement st = c.createStatement()) {
+                st.execute("CREATE ROLE kf_fin_app LOGIN PASSWORD '" + APP_PASSWORD + "'");
+                st.execute(Files.readString(Path.of("src/main/resources/finance/kf-demo-01-finance.sql")));
+                st.execute(Files.readString(Path.of("src/main/resources/finance/kf-demo-01-envelope.sql")));
+            }
+            PGSimpleDataSource ds = new PGSimpleDataSource();
+            ds.setUrl(fresh.getJdbcUrl());
+            ds.setUser("kf_fin_app");
+            ds.setPassword(APP_PASSWORD);
+            JdbcSpendAuthority a = new JdbcSpendAuthority(ds,
+                    new SpendAuthority.Identity("kf_demo01_finance", "KF-DEMO-01", new BigDecimal("40.00")));
+            SpendAuthority.Status s = a.status();
+            assertThat(s.capUsd()).isEqualByComparingTo("40");
+            assertThat(s.committedUsd()).isEqualByComparingTo("0");
+            assertThat(a.reserve(PROVIDER, MODEL, 1000, 1024, "IT").reservedUsd())
+                    .isEqualByComparingTo("0.00612"); // 1000×1 + 1024×5 por milhão
+        }
     }
 
     // ── Contador por tentativa (SpendMeter) sobre a autoridade real ─────────────────────────────────────────────

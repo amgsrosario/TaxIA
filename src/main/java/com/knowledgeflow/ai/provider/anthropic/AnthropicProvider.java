@@ -129,6 +129,11 @@ public class AnthropicProvider implements AIProvider {
     }
 
     @Override
+    public boolean spendMetered() {
+        return spendMeter != null;
+    }
+
+    @Override
     public String model() {
         return model;
     }
