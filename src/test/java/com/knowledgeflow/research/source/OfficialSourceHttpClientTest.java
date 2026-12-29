@@ -100,6 +100,7 @@ class OfficialSourceHttpClientTest {
          */
         static final long CUT_BOUND = 8L * 1024 * 1024;
 
+        final java.util.concurrent.atomic.AtomicInteger circHits = new java.util.concurrent.atomic.AtomicInteger();
         HttpServer server;
         OfficialSourceHttpClient client;
         String base;
@@ -119,6 +120,23 @@ class OfficialSourceHttpClientTest {
             server.createContext("/redirect-huge", ex -> redirect(ex, "/huge-chunked"));
             server.createContext("/redirect-https", ex -> redirect(ex, "https://127.0.0.1/below"));
             server.createContext("/redirect-external", ex -> redirect(ex, "http://example.com/below"));
+            server.createContext("/codigos_tributarios/circ/Pages/irc87.aspx", ex -> {
+                circHits.incrementAndGet();
+                respond(ex, 200, 10, true);
+            });
+            server.createContext("/redirect-circ", ex -> redirect(ex, "/codigos_tributarios/circ/Pages/irc87.aspx"));
+            server.createContext("/redirect-circ-dot", ex -> redirect(ex, "/codigos_tributarios/circ/./Pages/irc87.aspx"));
+            server.createContext("/redirect-circ-encoded", ex -> redirect(ex, "/codigos_tributarios/%63irc/Pages/irc87.aspx"));
+            server.createContext("/codigos_tributarios/civa/Pages/iva19.aspx", ex -> {
+                circHits.incrementAndGet();
+                respond(ex, 200, 10, true);
+            });
+            server.createContext("/codigos_tributarios/circ_rep/Pages/irc87.aspx", ex -> {
+                circHits.incrementAndGet();
+                respond(ex, 200, 10, true);
+            });
+            server.createContext("/redirect-civa-antigo", ex -> redirect(ex, "/codigos_tributarios/civa/Pages/iva19.aspx"));
+            server.createContext("/redirect-circ-rep", ex -> redirect(ex, "/codigos_tributarios/%63irc_rep/Pages/irc87.aspx"));
             server.start();
             base = "http://127.0.0.1:" + server.getAddress().getPort();
 
@@ -175,6 +193,25 @@ class OfficialSourceHttpClientTest {
             FetchedPage page = client.fetch(base + "/below");
             assertThat(page.outcome()).isEqualTo(Outcome.FETCHED);
             assertThat(page.body()).hasSize(LIMIT - 1);
+        }
+
+        @Test
+        @org.junit.jupiter.api.DisplayName("Fonte suspensa (CIRC): pedido directo e destino de redirecção recusados antes do pedido")
+        void suspendedSourceIsRefusedBeforeTheRequestIncludingRedirects() {
+            FetchedPage direct = client.fetch(base + "/codigos_tributarios/circ/Pages/irc87.aspx");
+            assertThat(direct.outcome()).isEqualTo(Outcome.BLOCKED);
+            assertThat(direct.detail()).contains("Fonte suspensa");
+            FetchedPage redirected = client.fetch(base + "/redirect-circ");
+            assertThat(redirected.outcome()).isEqualTo(Outcome.BLOCKED);
+            assertThat(redirected.detail()).contains("Fonte suspensa");
+            for (String variant : List.of("/codigos_tributarios/circ/./Pages/irc87.aspx",
+                    "/codigos_tributarios/x/../circ/Pages/irc87.aspx", "/codigos_tributarios/CIRC/Pages/irc87.aspx",
+                    "/redirect-circ-dot", "/redirect-circ-encoded", "/codigos_tributarios/civa/Pages/iva19.aspx",
+                    "/codigos_tributarios/circ_rep/Pages/irc87.aspx", "/redirect-civa-antigo", "/redirect-circ-rep")) {
+                FetchedPage p = client.fetch(base + variant);
+                assertThat(p.outcome()).as(variant).isEqualTo(Outcome.BLOCKED);
+            }
+            assertThat(circHits.get()).as("nenhum pedido chega à fonte suspensa").isZero();
         }
 
         @Test
