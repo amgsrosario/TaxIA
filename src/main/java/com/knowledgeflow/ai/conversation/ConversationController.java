@@ -91,7 +91,9 @@ public class ConversationController {
             DocumentedTaxiaAnswer doc = mapper.fromGroundedResponse(question, g, sources.resolve(g.sources()), gov);
             AnswerProjection p = projection.project(doc, visibility.resolveForDemo());
             transcript.record("/conversations", question, g, p, null);
-            boolean limit = g.responseRejected() || !g.providerCalled();
+            boolean limit = g.responseRejected() || g.supportStatus() == null
+                    || g.supportStatus() == com.knowledgeflow.ai.grounding.AnswerSupportStatus.INSUFFICIENT_CONTEXT
+                    || g.supportStatus() == com.knowledgeflow.ai.grounding.AnswerSupportStatus.REJECTED_UNSUPPORTED;
             return new ConversationService.AnswerResult(p.visibleAnswer(), limit,
                     Map.of("projectedAnswer", p, "providerCalled", g.providerCalled()));
         } catch (RuntimeException e) {

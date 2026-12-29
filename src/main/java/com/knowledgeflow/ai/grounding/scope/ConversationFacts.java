@@ -12,19 +12,26 @@ import java.util.function.Supplier;
  * <p>
  * O filtro de âmbito junta-os aos marcadores detectados na pergunta da vez: um facto afirmado conta como afirmado (para o
  * contexto obrigatório) e como presente (para as exclusões); um facto negado deixa de contar, mesmo que a pergunta o
- * mencione.
+ * mencione. Um facto contraditado ({@code unresolved}) nunca conta como afirmado — mesmo que o texto da pergunta o
+ * volte a mostrar — até ser esclarecido; para as exclusões continua presente (na dúvida exclui).
  */
-public record ConversationFacts(Set<ApplicabilityMarker> affirmed, Set<ApplicabilityMarker> negated) {
+public record ConversationFacts(Set<ApplicabilityMarker> affirmed, Set<ApplicabilityMarker> negated,
+        Set<ApplicabilityMarker> unresolved) {
 
     private static final ThreadLocal<ConversationFacts> CURRENT = new ThreadLocal<>();
 
     public ConversationFacts {
         affirmed = affirmed == null || affirmed.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(affirmed));
         negated = negated == null || negated.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(negated));
+        unresolved = unresolved == null || unresolved.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(unresolved));
+    }
+
+    public ConversationFacts(Set<ApplicabilityMarker> affirmed, Set<ApplicabilityMarker> negated) {
+        this(affirmed, negated, Set.of());
     }
 
     public static ConversationFacts none() {
-        return new ConversationFacts(Set.of(), Set.of());
+        return new ConversationFacts(Set.of(), Set.of(), Set.of());
     }
 
     /** Factos da conversa em curso nesta thread (nenhum fora de uma conversa). */
@@ -48,11 +55,19 @@ public record ConversationFacts(Set<ApplicabilityMarker> affirmed, Set<Applicabi
         }
     }
 
+    /** Marcadores presentes, para as exclusões: detectados + afirmados − negados (os contraditados ficam). */
     Set<ApplicabilityMarker> mergePresent(Set<ApplicabilityMarker> detected) {
         EnumSet<ApplicabilityMarker> s = EnumSet.noneOf(ApplicabilityMarker.class);
         s.addAll(detected);
         s.addAll(affirmed);
         s.removeAll(negated);
+        return s;
+    }
+
+    /** Marcadores afirmados, para o contexto obrigatório: detectados + afirmados − negados − contraditados. */
+    Set<ApplicabilityMarker> mergeAffirmed(Set<ApplicabilityMarker> detected) {
+        Set<ApplicabilityMarker> s = mergePresent(detected);
+        s.removeAll(unresolved);
         return s;
     }
 }

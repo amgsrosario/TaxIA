@@ -11,6 +11,7 @@ import { DocumentedAnswerPanel } from "../components/DocumentedAnswerPanel";
 
 const OUTCOME: Record<ConversationTurn["outcome"], string> = {
   ANSWER: "Resposta com conhecimento validado aplicável",
+  ANSWER_LIMITED: "Conhecimento validado aplicável, mas sem resposta verificada (resposta-limite)",
   FACTS_INSUFFICIENT: "Falta um facto: pergunta complementar",
   NOT_APPLICABLE: "Conhecimento encontrado, mas não aplicável aos factos",
   KNOWLEDGE_INSUFFICIENT: "Sem conhecimento validado suficiente",
@@ -74,9 +75,9 @@ export function ConversationPage() {
           {t.followUp && <p className="muted">Seguimento — pergunta considerada: «{t.effectiveQuestion}»</p>}
           <div className={t.outcome === "ANSWER" ? "banner success" : t.outcome === "FACTS_INSUFFICIENT" ? "banner info" : "banner warning"}>
             <strong>{OUTCOME[t.outcome]}</strong>
-            {t.outcome !== "ANSWER" && <><br />{t.reply}</>}
+            {t.outcome !== "ANSWER" && t.outcome !== "ANSWER_LIMITED" && <><br />{t.reply}</>}
           </div>
-          {t.outcome === "ANSWER" && t.answer?.projectedAnswer && <DocumentedAnswerPanel projection={t.answer.projectedAnswer} />}
+          {(t.outcome === "ANSWER" || t.outcome === "ANSWER_LIMITED") && t.answer?.projectedAnswer && <DocumentedAnswerPanel projection={t.answer.projectedAnswer} />}
           {t.complementaryQuestion && conv.pending?.marker === t.complementaryQuestion.marker && t.number === conv.turns.length && (
             <p>
               <button disabled={busy} onClick={() => void send("Sim")}>Sim</button>{" "}

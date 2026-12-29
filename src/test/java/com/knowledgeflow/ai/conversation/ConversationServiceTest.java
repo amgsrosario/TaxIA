@@ -187,6 +187,43 @@ class ConversationServiceTest {
     }
 
     @Test
+    void factoContraditadoNaoEReafirmadoPeloTextoDaPerguntaDeReferencia() {
+        // Revisão da Entrega 2 (BLOCKER): o texto efectivo voltava a afirmar um marcador contraditado.
+        rules.put(OTHER_UNIT, new CandidateScope(domain(TaxDomain.IVA), Set.of(),
+                Set.of(ApplicabilityMarker.ACTO_ISOLADO)));
+        retrieved = List.of(unit(OTHER_UNIT, "Dedução do IVA num acto isolado", 0.88));
+        Turn first = say("Posso deduzir o IVA suportado nesta operação?");
+        assertThat(first.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT);
+        assertThat(say("Não").outcome()).isEqualTo(Outcome.NOT_APPLICABLE);
+        Turn t = say("E se for um acto isolado?");
+        assertThat(t.effectiveQuestion()).contains("acto isolado");
+        assertThat(t.factsAfter()).singleElement()
+                .satisfies(f -> assertThat(f.state()).isEqualTo(FactState.CONTRADICTED));
+        assertThat(t.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT); // pergunta-se, não se mobiliza
+        assertThat(pipelineQuestions).isEmpty();
+    }
+
+    @Test
+    void perguntaNovaNaoHerdaOsFactosDoCasoAnterior() {
+        // Revisão da Entrega 2 (MAJOR): factos de um caso anterior transitavam para uma pergunta independente.
+        say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        assertThat(say("Sim").outcome()).isEqualTo(Outcome.ANSWER); // AIMI estabelecido para este caso
+        Turn n = say("Quais são os prazos e as condições para exercer a opção pela tributação conjunta dos dois membros do casal?");
+        assertThat(n.followUp()).isFalse();
+        assertThat(n.factsAfter()).isEmpty();
+        assertThat(n.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT); // AIMI volta a ser perguntado
+    }
+
+    @Test
+    void unidadeAplicavelSemRespostaVerificadaEDistinguidaDaResposta() {
+        ConversationService.AnswerPipeline limited =
+                (q, cases) -> new ConversationService.AnswerResult("resposta-limite de selecção", true, null);
+        Turn t = service.turn(ORG, conv, "Qual é o prazo para exercer a opção pela tributação conjunta em AIMI?",
+                limited).orElseThrow();
+        assertThat(t.outcome()).isEqualTo(Outcome.ANSWER_LIMITED);
+    }
+
+    @Test
     void conversaDeOutraOrganizacaoNaoEAcessivel() {
         assertThat(service.turn(UUID.randomUUID(), conv, "olá", pipeline)).isEmpty();
         assertThat(service.get(UUID.randomUUID(), conv)).isEmpty();

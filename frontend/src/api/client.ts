@@ -358,7 +358,7 @@ export type ConversationUnitDecision = {
 };
 export type ConversationTurn = {
   number: number; at: string; message: string; effectiveQuestion: string; followUp: boolean;
-  outcome: "ANSWER" | "FACTS_INSUFFICIENT" | "NOT_APPLICABLE" | "KNOWLEDGE_INSUFFICIENT";
+  outcome: "ANSWER" | "ANSWER_LIMITED" | "FACTS_INSUFFICIENT" | "NOT_APPLICABLE" | "KNOWLEDGE_INSUFFICIENT";
   reply: string; complementaryQuestion: ConversationPending | null; factsAfter: ConversationFact[];
   units: ConversationUnitDecision[];
   answer: { projectedAnswer?: import("./types").AnswerProjection; providerCalled?: boolean } | null;

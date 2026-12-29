@@ -100,8 +100,8 @@ public class FiscalScopeFilter {
                 // M1: os factos esclarecidos na conversa somam-se aos detectados; os negados deixam de contar.
                 ConversationFacts facts = ConversationFacts.current();
                 queryMarkers = facts.mergePresent(detector.detect(question, queryScope));
-                affirmedMarkers = facts.mergePresent(detector.detectAffirmed(question, queryScope));
-                if (!facts.affirmed().isEmpty() || !facts.negated().isEmpty()) {
+                affirmedMarkers = facts.mergeAffirmed(detector.detectAffirmed(question, queryScope));
+                if (!facts.affirmed().isEmpty() || !facts.negated().isEmpty() || !facts.unresolved().isEmpty()) {
                     com.knowledgeflow.ai.transcript.GroundingTrace.fact("conversationFacts", String.valueOf(facts));
                 }
                 com.knowledgeflow.ai.transcript.GroundingTrace.fact("queryScope", String.valueOf(queryScope));

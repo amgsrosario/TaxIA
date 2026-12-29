@@ -58,7 +58,11 @@ public class ConversationService {
 
     public enum FactState { DECLARED, ESTABLISHED, DENIED, CONTRADICTED }
 
-    public enum Outcome { ANSWER, FACTS_INSUFFICIENT, NOT_APPLICABLE, KNOWLEDGE_INSUFFICIENT }
+    /**
+     * {@code ANSWER_LIMITED}: havia unidade pertinente e aplicável, mas o percurso governado não produziu resposta
+     * verificada (resposta-limite de selecção, composição ou verificação).
+     */
+    public enum Outcome { ANSWER, ANSWER_LIMITED, FACTS_INSUFFICIENT, NOT_APPLICABLE, KNOWLEDGE_INSUFFICIENT }
 
     public record FactView(ApplicabilityMarker marker, String label, FactState state, int turn, String evidence) {}
 
@@ -127,7 +131,14 @@ public class ConversationService {
 
     private Optional<Conversation> find(UUID organizationId, UUID id) {
         Conversation c = conversations.get(id);
-        return c == null || !c.organizationId.equals(organizationId) ? Optional.empty() : Optional.of(c);
+        if (c == null || !c.organizationId.equals(organizationId)) {
+            return Optional.empty();
+        }
+        if (c.touchedAt.isBefore(OffsetDateTime.now(ZoneOffset.UTC).minus(TTL))) {
+            conversations.remove(id, c);
+            return Optional.empty();
+        }
+        return Optional.of(c);
     }
 
     public Optional<Turn> turn(UUID organizationId, UUID id, String message, AnswerPipeline pipeline) {
@@ -172,6 +183,21 @@ public class ConversationService {
                 effective = answeredPending ? c.anchor : c.anchor + " " + message;
             } else {
                 followUp = false;
+                if (c.anchor != null) {
+                    // Pergunta nova e independente: os factos do caso anterior não valem para ela. Ficam no histórico
+                    // das vezes anteriores; voltam a contar só se forem declarados ou confirmados para este caso.
+                    Map<ApplicabilityMarker, FactView> declaredNow = new EnumMap<>(ApplicabilityMarker.class);
+                    for (ApplicabilityMarker m : affirmed) {
+                        declaredNow.put(m, new FactView(m, m.label(), FactState.DECLARED, number, message));
+                    }
+                    for (ApplicabilityMarker m : present) {
+                        if (!affirmed.contains(m) && m.requirable()) {
+                            declaredNow.put(m, new FactView(m, m.label(), FactState.DENIED, number, message));
+                        }
+                    }
+                    c.facts.clear();
+                    c.facts.putAll(declaredNow);
+                }
                 c.anchor = message;
                 effective = message;
             }
@@ -205,7 +231,8 @@ public class ConversationService {
         boolean anyKept = scope.kept().stream().anyMatch(k -> k.sourceQaId() != null);
         if (anyKept) {
             AnswerResult a = pipeline.apply(effective, retrieved);
-            return new Turn(number, now(), message, effective, followUp, Outcome.ANSWER, a.reply(), null,
+            return new Turn(number, now(), message, effective, followUp,
+                    a.limit() ? Outcome.ANSWER_LIMITED : Outcome.ANSWER, a.reply(), null,
                     factViews(c), units, a.payload());
         }
 
@@ -296,14 +323,15 @@ public class ConversationService {
     private static ConversationFacts factsOf(Conversation c) {
         Set<ApplicabilityMarker> yes = EnumSet.noneOf(ApplicabilityMarker.class);
         Set<ApplicabilityMarker> no = EnumSet.noneOf(ApplicabilityMarker.class);
+        Set<ApplicabilityMarker> unresolved = EnumSet.noneOf(ApplicabilityMarker.class);
         for (FactView f : c.facts.values()) {
             switch (f.state()) {
                 case DECLARED, ESTABLISHED -> yes.add(f.marker());
                 case DENIED -> no.add(f.marker());
-                case CONTRADICTED -> { /* não conta: volta a ser perguntado */ }
+                case CONTRADICTED -> unresolved.add(f.marker()); // nunca afirmado pelo texto: volta a ser perguntado
             }
         }
-        return new ConversationFacts(yes, no);
+        return new ConversationFacts(yes, no, unresolved);
     }
 
     private static List<FactView> factViews(Conversation c) {
