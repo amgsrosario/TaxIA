@@ -262,7 +262,7 @@ class SpendAuthorityIT {
         Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
         a.settle(reserve(a), 400, 100, MODEL); // 0,0009
         a.fail(reserve(a), "timeout"); // 0,006 conservador
-        Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        Timestamp to = closePeriod();
         // Facturado abaixo do registado: diferença registada, sem ajuste nem disparo.
         Map<String, Object> rec = owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, ?::numeric, 'consola')",
                 envelope, from, to, "0.0009");
@@ -282,7 +282,7 @@ class SpendAuthorityIT {
         JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
         Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
         a.settle(reserve(a), 400, 100, MODEL); // registado 0,0009
-        Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        Timestamp to = closePeriod();
         owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0.5, 'consola')", envelope, from, to);
         SpendAuthority.Status s = a.status();
         assertThat(s.committedUsd()).isEqualByComparingTo("0.5"); // 0,0009 + ajuste 0,4991
@@ -295,9 +295,35 @@ class SpendAuthorityIT {
         JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
         Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
         reserve(a);
-        Timestamp to = Timestamp.from(Instant.now().plusSeconds(60));
+        Timestamp to = closePeriod();
         assertThatThrownBy(() -> owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0, 'consola')", envelope,
                 from, to)).rootCause().hasMessageContaining("KF_FIN_UNSETTLED");
+    }
+
+    @Test
+    void reconciliacaoRecusaPeriodoAindaAberto() {
+        authority("10.00", 100, 10_000, 2048);
+        Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
+        Timestamp future = Timestamp.from(Instant.now().plusSeconds(60));
+        assertThatThrownBy(() -> owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, 0, 'consola')", envelope,
+                from, future)).rootCause().hasMessageContaining("KF_FIN_OPEN_PERIOD");
+    }
+
+    @Test
+    void precosComMaisDeSeisCasasRecusadosEEnvelopeKfDemo01SoComQuarentaDolares() {
+        // Mais de seis casas: recusado, nunca arredondado (um arredondamento para baixo subestimaria as reservas).
+        assertThatThrownBy(() -> owner.update("INSERT INTO fin.price VALUES ('p', 'sete-casas', 0.0000015, 1, 'x')"))
+                .rootCause().hasMessageContaining("price_input_usd_per_mtok_check");
+        assertThatThrownBy(() -> owner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests, max_input_tokens,"
+                + " max_output_tokens, safety_margin_usd, max_in_flight) VALUES ('KF-DEMO-01', 41, 1, 1, 1, 0, 1)"))
+                .rootCause().hasMessageContaining("kf_demo01_cap");
+    }
+
+    /** Fecha o período no passado: espera que o relógio da base passe o fim. */
+    private static Timestamp closePeriod() {
+        Timestamp to = owner.queryForObject("SELECT clock_timestamp()", Timestamp.class);
+        owner.execute("SELECT pg_sleep(0.01)");
+        return to;
     }
 
     @Test

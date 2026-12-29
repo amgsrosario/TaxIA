@@ -27,14 +27,20 @@ CREATE TABLE fin.envelope (
     -- Tentativas por liquidar em simultâneo: limita o excesso possível antes do disparo.
     max_in_flight      integer        NOT NULL CHECK (max_in_flight > 0),
     tripped_reason     text,
-    created_at         timestamptz    NOT NULL DEFAULT now()
+    created_at         timestamptz    NOT NULL DEFAULT now(),
+    -- Envelope autorizado pela ordem de 29/12/2026: 40 USD exactos, limite rígido.
+    CONSTRAINT kf_demo01_cap CHECK (id <> 'KF-DEMO-01' OR cap_usd = 40.00)
 );
 
 CREATE TABLE fin.price (
     provider              text           NOT NULL,
     model                 text           NOT NULL,
-    input_usd_per_mtok    numeric(20, 12) NOT NULL CHECK (input_usd_per_mtok > 0),
-    output_usd_per_mtok   numeric(20, 12) NOT NULL CHECK (output_usd_per_mtok > 0),
+    -- Seis casas no máximo, recusando (nunca arredondando) mais: tokens inteiros × preço / 10^6 cabe então
+    -- exactamente nas 12 casas dos montantes.
+    input_usd_per_mtok    numeric NOT NULL CHECK (input_usd_per_mtok > 0
+                                                  AND input_usd_per_mtok = round(input_usd_per_mtok, 6)),
+    output_usd_per_mtok   numeric NOT NULL CHECK (output_usd_per_mtok > 0
+                                                  AND output_usd_per_mtok = round(output_usd_per_mtok, 6)),
     source                text           NOT NULL,
     PRIMARY KEY (provider, model)
 );
@@ -304,6 +310,10 @@ BEGIN
     END IF;
     IF p_to <= p_from THEN
         RAISE EXCEPTION 'KF_FIN_PERIOD: período vazio';
+    END IF;
+    -- Só períodos já fechados: uma reserva nova tem sempre reserved_at = clock_timestamp() > p_to.
+    IF p_to > clock_timestamp() THEN
+        RAISE EXCEPTION 'KF_FIN_OPEN_PERIOD: o período termina no futuro (%); reconciliar só períodos fechados', p_to;
     END IF;
     IF EXISTS (SELECT 1 FROM fin.reconciliation r WHERE r.envelope_id = p_envelope
                AND r.period_from < p_to AND p_from < r.period_to) THEN

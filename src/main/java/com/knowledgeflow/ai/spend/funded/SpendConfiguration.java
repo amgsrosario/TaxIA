@@ -16,6 +16,9 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(SpendProperties.class)
 public class SpendConfiguration {
 
+    /** Envelope global autorizado (ordem do Executivo de 29/12/2026), limite rígido. */
+    public static final java.math.BigDecimal KF_DEMO_01_CAP_USD = new java.math.BigDecimal("40.00");
+
     /**
      * O pool financeiro não é exposto como bean {@code DataSource}: um segundo {@code DataSource} no contexto
      * desligaria a configuração automática da base da aplicação. Fecha com o {@link SpendMeter}.
@@ -34,6 +37,10 @@ public class SpendConfiguration {
                 || blank(p.envelope()) || p.capUsd() == null || p.capUsd().signum() <= 0) {
             throw new AIConfigurationException("knowledgeflow.ai.spend: url, username, password, database, envelope e cap-usd"
                     + " são obrigatórios com enabled=true");
+        }
+        if ("KF-DEMO-01".equals(p.envelope()) && p.capUsd().compareTo(KF_DEMO_01_CAP_USD) != 0) {
+            throw new AIConfigurationException("knowledgeflow.ai.spend.cap-usd do envelope KF-DEMO-01 tem de ser "
+                    + KF_DEMO_01_CAP_USD + " USD (ordem de 29/12/2026)");
         }
         HikariConfig c = new HikariConfig();
         c.setPoolName("kf-l6-finance");
