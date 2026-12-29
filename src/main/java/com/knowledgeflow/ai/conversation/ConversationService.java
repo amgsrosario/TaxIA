@@ -252,16 +252,22 @@ public class ConversationService {
                 null, factViews(c), units, limit.payload());
     }
 
-    /** Uma mensagem curta, sem imposto próprio diferente do da pergunta de referência, continua a conversa. */
+    /** Começo elíptico de seguimento: «e …», «e se …», «e no caso …», «e quanto …», «mas …», «então …». */
+    private static final Pattern FOLLOW_UP_START = Pattern.compile("^(e|e se|e no caso|e quanto|e para|e quando|mas|entao)\\b.*");
+
+    /**
+     * Continua a conversa: uma mensagem com começo elíptico de seguimento (mesmo que mude de imposto: «E no caso do
+     * IRC?»), ou uma mensagem curta sem imposto próprio diferente do da pergunta de referência.
+     */
     private boolean isFollowUp(String norm, FiscalScope messageScope, String anchor) {
+        int words = norm.isBlank() ? 0 : norm.split("\\s+").length;
+        if (words <= 12 && FOLLOW_UP_START.matcher(norm).matches()) {
+            return true;
+        }
         FiscalScope anchorScope = classifier.classify(anchor);
         boolean ownDifferentDomain = !messageScope.domains().isEmpty()
                 && messageScope.domains().stream().noneMatch(anchorScope.domains()::contains);
-        if (ownDifferentDomain) {
-            return false;
-        }
-        int words = norm.isBlank() ? 0 : norm.split("\\s+").length;
-        return words <= 12 || norm.startsWith("e ") || norm.startsWith("e se") || norm.startsWith("mas ");
+        return !ownDifferentDomain && words <= 12;
     }
 
     /**

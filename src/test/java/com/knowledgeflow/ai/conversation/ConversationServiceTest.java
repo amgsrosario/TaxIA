@@ -173,6 +173,20 @@ class ConversationServiceTest {
     }
 
     @Test
+    void seguimentoElipticoComOutroImpostoContinuaAConversa() {
+        // Ensaio real de 29/12/2026: «E no caso do IRC?» era tratado como pergunta nova.
+        retrieved = List.of();
+        say("Durante quanto tempo tenho de conservar os documentos de suporte do IVA?");
+        Turn t = say("E no caso do IRC?");
+        assertThat(t.followUp()).isTrue();
+        assertThat(t.effectiveQuestion())
+                .isEqualTo("Durante quanto tempo tenho de conservar os documentos de suporte do IVA? E no caso do IRC?");
+        // Pergunta longa e autónoma sobre outro imposto: nova pergunta de referência.
+        Turn n = say("Qual é o prazo para entregar a declaração periódica do IVA quando há operações com o exterior?");
+        assertThat(n.followUp()).isFalse();
+    }
+
+    @Test
     void conversaDeOutraOrganizacaoNaoEAcessivel() {
         assertThat(service.turn(UUID.randomUUID(), conv, "olá", pipeline)).isEmpty();
         assertThat(service.get(UUID.randomUUID(), conv)).isEmpty();
