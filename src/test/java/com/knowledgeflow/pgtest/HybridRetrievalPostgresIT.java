@@ -39,6 +39,7 @@ class HybridRetrievalPostgresIT {
     static final UUID OTHER = UUID.randomUUID();
     JdbcTemplate jdbc;
     UUID lexicalUnit;
+    UUID aboveFloorUnit;
 
     @BeforeAll
     void seed() {
@@ -50,10 +51,12 @@ class HybridRetrievalPostgresIT {
             jdbc.update("INSERT INTO organizations(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)", o,
                     "Org " + o, now, now);
         }
-        // Seis unidades semanticamente próximas da pergunta, sem os termos dela.
+        // Seis unidades semanticamente muito próximas da pergunta, sem os termos dela.
         for (int i = 0; i < 6; i++) {
-            qa(ORG, "Pergunta genérica número " + i + " sobre procedimentos", true, true, 0.1f * i);
+            qa(ORG, "Pergunta genérica número " + i + " sobre procedimentos", true, true, 0.05f * i);
         }
+        // Unidade com os termos e semelhança acima do limiar, mas fora do topK=5: o ganho pretendido.
+        aboveFloorUnit = qa(ORG, "Prazo da opção pela tributação conjunta dos casados", true, true, 0.5f);
         // Unidade com os termos da pergunta, semanticamente afastada (fica fora do topK=5).
         lexicalUnit = qa(ORG, "Prazo da declaração de opção pela tributação conjunta no adicional ao IMI", true, true, 9f);
         // Mesmos termos, mas não publicada, ou de outra organização: nunca aparecem.
@@ -81,19 +84,26 @@ class HybridRetrievalPostgresIT {
         RagSearchService rag = new RagSearchService(embedding, jdbc,
                 new EmbeddingProperties(null, 5, null, null, null, null, null),
                 new KnowledgeFlowMetrics(new SimpleMeterRegistry()), new ValidatedCasesPolicy(false, jdbc.getDataSource()));
-        rag.setHybridRetrieval(new HybridRetrieval(jdbc, hybridOn, 5));
+        rag.setHybridRetrieval(new HybridRetrieval(jdbc.getDataSource(), hybridOn, 5));
         return rag.findSimilar(ORG, "Qual é o prazo da opção pela tributação conjunta?");
     }
 
     @Test
     void semHibridaAUnidadeLexicalFicaDeFora() {
-        assertThat(search(false)).hasSize(5).extracting(RetrievedCase::sourceQaId).doesNotContain(lexicalUnit);
+        assertThat(search(false)).hasSize(5).extracting(RetrievedCase::sourceQaId)
+                .doesNotContain(lexicalUnit, aboveFloorUnit);
     }
 
     @Test
     void comHibridaEntraNosCandidatosComASuaPropriaSemelhanca() {
         List<RetrievedCase> results = search(true);
-        assertThat(results).hasSize(6).extracting(RetrievedCase::sourceQaId).contains(lexicalUnit).doesNotHaveDuplicates();
+        assertThat(results).hasSize(7).extracting(RetrievedCase::sourceQaId).contains(lexicalUnit, aboveFloorUnit)
+                .doesNotHaveDuplicates();
+        // A ordem semântica não muda: os cinco primeiros são os do topK semântico, pela mesma ordem.
+        assertThat(results.subList(0, 5)).containsExactlyElementsOf(search(false));
+        // O acrescentado acima do limiar fica com a sua semelhança real (≈0,894 ≥ 0,85): pode ser admitido.
+        RetrievedCase above = results.stream().filter(r -> aboveFloorUnit.equals(r.sourceQaId())).findFirst().orElseThrow();
+        assertThat(above.similarity()).isGreaterThan(0.85);
         RetrievedCase lex = results.stream().filter(r -> lexicalUnit.equals(r.sourceQaId())).findFirst().orElseThrow();
         // A semelhança não é inflacionada: continua a ser a vectorial (baixa), e o limiar decide como antes.
         double expected = jdbc.queryForObject("SELECT 1 - (embedding <=> ?::vector) FROM knowledge_qa_embeddings "
@@ -110,7 +120,7 @@ class HybridRetrievalPostgresIT {
             @Override public List<Float> embedPassage(String text) { return vector(0f); }
         }, jdbc, new EmbeddingProperties(null, 5, null, null, null, null, null),
                 new KnowledgeFlowMetrics(new SimpleMeterRegistry()), new ValidatedCasesPolicy(false, jdbc.getDataSource()));
-        rag.setHybridRetrieval(new HybridRetrieval(jdbc, true, 5));
+        rag.setHybridRetrieval(new HybridRetrieval(jdbc.getDataSource(), true, 5));
         assertThat(rag.findSimilar(ORG, "e o?")).hasSize(5);
     }
 
