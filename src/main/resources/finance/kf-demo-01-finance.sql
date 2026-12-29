@@ -7,7 +7,8 @@
 -- Regras:
 --   * reserva preventiva do custo máximo admissível de cada tentativa, antes do envio;
 --   * bloqueio do envelope (SELECT ... FOR UPDATE) em cada reserva: pedidos concorrentes são serializados;
---   * comprometido = liquidadas (custo real) + reservas por liquidar (valor reservado) + falhadas (valor reservado);
+--   * comprometido = liquidadas (custo real) + reservas por liquidar (valor reservado) + custos desconhecidos (pior
+--     caso absoluto: janela de contexto + max_tokens) + excessos facturados apurados na reconciliação;
 --   * recusa antes de ultrapassar o tecto, o número de pedidos ou os limites de tokens;
 --   * liquidação acima do reservado, ou modelo diferente do reservado, dispara o envelope (bloqueio até decisão);
 --   * reconciliação com a facturação do fornecedor por período, com diferença registada.
@@ -260,10 +261,10 @@ BEGIN
     END IF;
     SELECT * INTO env FROM fin.envelope WHERE id = e.envelope_id FOR UPDATE;
     IF p_input_tokens IS NULL OR p_output_tokens IS NULL OR p_input_tokens < 0 OR p_output_tokens < 0 THEN
-        -- Sem contagem do fornecedor: fica cobrada pelo valor reservado.
-        UPDATE fin.entry SET status = 'FAILED', charged_usd = e.reserved_usd, closed_at = clock_timestamp(),
+        -- Sem contagem do fornecedor: custo desconhecido, cobrado pelo pior caso absoluto.
+        UPDATE fin.entry SET status = 'FAILED', charged_usd = fin.worst_case(e), closed_at = clock_timestamp(),
                detail = 'liquidação sem contagem de tokens' WHERE id = e.id;
-        RETURN e.reserved_usd;
+        RETURN fin.worst_case(e);
     END IF;
     actual := fin.cost(e.provider, e.model, p_input_tokens, p_output_tokens);
     IF p_input_tokens > e.max_input_tokens OR p_output_tokens > e.max_output_tokens OR actual > e.reserved_usd THEN
@@ -280,9 +281,26 @@ BEGIN
     RETURN actual;
 END $$;
 
+-- Custo desconhecido (falha do envio, ou resposta sem contagem): cobrado pelo pior caso absoluto da tentativa — janela
+-- de contexto inteira + max_tokens reservado —, não pela estimativa. Assim nenhuma sequência de custos desconhecidos
+-- pode acumular subavaliação; a reconciliação só pode acrescentar, nunca devolver.
+CREATE FUNCTION fin.worst_case(p_entry fin.entry) RETURNS numeric
+LANGUAGE plpgsql STABLE SET search_path = fin, pg_temp AS $$
+DECLARE pr fin.price;
+BEGIN
+    SELECT * INTO pr FROM fin.price WHERE provider = p_entry.provider AND model = p_entry.model;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'KF_FIN_UNKNOWN_MODEL: sem preço para %/%', p_entry.provider, p_entry.model;
+    END IF;
+    RETURN GREATEST(p_entry.reserved_usd,
+                    fin.cost(p_entry.provider, p_entry.model, pr.context_window_tokens, p_entry.max_output_tokens));
+END $$;
+
 CREATE FUNCTION fin.fail(p_reservation uuid, p_detail text) RETURNS numeric
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = fin, pg_temp AS $$
-DECLARE e fin.entry;
+DECLARE
+    e fin.entry;
+    charge numeric;
 BEGIN
     SELECT * INTO e FROM fin.entry WHERE id = p_reservation FOR UPDATE;
     IF NOT FOUND THEN
@@ -291,10 +309,10 @@ BEGIN
     IF e.status <> 'RESERVED' THEN
         RAISE EXCEPTION 'KF_FIN_CLOSED: reserva % já está %', p_reservation, e.status;
     END IF;
-    -- Conservador: uma tentativa falhada pode ter sido facturada; fica cobrada pelo valor reservado até reconciliação.
-    UPDATE fin.entry SET status = 'FAILED', charged_usd = e.reserved_usd, closed_at = clock_timestamp(),
+    charge := fin.worst_case(e);
+    UPDATE fin.entry SET status = 'FAILED', charged_usd = charge, closed_at = clock_timestamp(),
            detail = left(p_detail, 500) WHERE id = e.id;
-    RETURN e.reserved_usd;
+    RETURN charge;
 END $$;
 
 CREATE FUNCTION fin.status(p_envelope text)

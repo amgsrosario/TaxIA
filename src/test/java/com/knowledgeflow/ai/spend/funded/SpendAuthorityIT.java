@@ -85,6 +85,11 @@ class SpendAuthorityIT {
     static final int CONTEXT_WINDOW = 1000; // preço de teste
 
     /** Pior caso de uma tentativa no preço de teste: janela de contexto inteira + max_tokens. */
+    /** Pior caso de uma reserva com {@code maxOut} de saída: janela de contexto inteira + maxOut. */
+    static BigDecimal worstOf(int maxOut) {
+        return worst(maxOut);
+    }
+
     static BigDecimal worst(int maxOut) {
         return new BigDecimal(CONTEXT_WINDOW).add(new BigDecimal(maxOut).multiply(new BigDecimal(5)))
                 .divide(new BigDecimal(1_000_000));
@@ -221,8 +226,9 @@ class SpendAuthorityIT {
     void falhaFicaCobradaPeloValorReservadoEReservaNaoSeFechaDuasVezes() {
         JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
         SpendAuthority.Reservation r = reserve(a);
-        assertThat(a.fail(r, "timeout")).isEqualByComparingTo("0.006");
-        assertThat(a.status().failedUsd()).isEqualByComparingTo("0.006");
+        // Pior caso absoluto no preço de teste: janela 1000 + 1000 de saída reservada = 0,006 (≥ reservado).
+        assertThat(a.fail(r, "timeout")).isEqualByComparingTo(worstOf(1000));
+        assertThat(a.status().failedUsd()).isEqualByComparingTo(worstOf(1000));
         assertThatThrownBy(() -> a.settle(r, 1, 1, MODEL)).hasMessageContaining("KF_FIN_CLOSED");
     }
 
@@ -276,13 +282,14 @@ class SpendAuthorityIT {
         JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048);
         Timestamp from = Timestamp.from(Instant.now().minusSeconds(60));
         a.settle(reserve(a), 400, 100, MODEL); // 0,0009
-        a.fail(reserve(a), "timeout"); // 0,006 conservador
+        a.fail(reserve(a), "timeout"); // pior caso 0,006
         Timestamp to = closePeriod();
-        // Facturado abaixo do registado: diferença registada, sem ajuste nem disparo.
+        // Facturado abaixo do registado: diferença registada, sem ajuste nem disparo (nada é devolvido).
         Map<String, Object> rec = owner.queryForMap("SELECT * FROM fin.reconcile(?, ?, ?, ?::numeric, 'consola')",
                 envelope, from, to, "0.0009");
         assertThat((BigDecimal) rec.get("ledger_usd")).isEqualByComparingTo("0.0069");
         assertThat((BigDecimal) rec.get("difference_usd")).isEqualByComparingTo("-0.006");
+        assertThat(a.status().committedUsd()).isEqualByComparingTo("0.0069");
         assertThat((BigDecimal) rec.get("adjustment_usd")).isEqualByComparingTo("0");
         assertThat(owner.queryForObject("SELECT count(*) FROM fin.entry WHERE envelope_id = ?"
                 + " AND reconciliation_id IS NOT NULL", Integer.class, envelope)).isEqualTo(2);
@@ -356,6 +363,27 @@ class SpendAuthorityIT {
         b.settle(reserve(b), 1000, 1000, MODEL);
         b.settle(reserve(b), 1000, 1000, MODEL);
         assertThatThrownBy(() -> reserve(b)).hasMessageContaining("KF_FIN_CAP"); // 0,018 > 0,012
+    }
+
+    @Test
+    void custosDesconhecidosSucessivosNaoAcumulamSubavaliacao() {
+        // Reserva pequena (estimativa 10 tokens) mas pior caso = janela 1000 + 100 de saída = 0,0015 por tentativa.
+        JdbcSpendAuthority a = authority("0.0045", 100, 10_000, 2048);
+        for (int i = 0; i < 3; i++) {
+            SpendAuthority.Reservation r = a.reserve(PROVIDER, MODEL, 10, 100, "IT");
+            assertThat(r.reservedUsd()).isEqualByComparingTo("0.00051");
+            assertThat(a.fail(r, "sem resposta")).isEqualByComparingTo("0.0015");
+        }
+        // 3 × 0,0015 = 0,0045: o disponível esgotou pelo pior caso, não pela estimativa (3 × 0,00051).
+        assertThat(a.status().committedUsd()).isEqualByComparingTo("0.0045");
+        assertThatThrownBy(() -> a.reserve(PROVIDER, MODEL, 10, 100, "IT")).hasMessageContaining("KF_FIN_CAP");
+        // Liquidação sem contagens: também pelo pior caso.
+        newEnvelope();
+        JdbcSpendAuthority b = authority("1.00", 100, 10_000, 2048);
+        SpendMeter meter = new SpendMeter(b);
+        meter.attempt(PROVIDER, MODEL, new AIRequest("p"), null, 100,
+                () -> new SpendMeter.Metered(new AIResponse(PROVIDER, MODEL, "ok", 0, 0, 1), null, null, MODEL));
+        assertThat(b.status().failedUsd()).isEqualByComparingTo("0.0015");
     }
 
     @Test

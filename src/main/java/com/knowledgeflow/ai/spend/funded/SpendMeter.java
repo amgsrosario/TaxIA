@@ -12,12 +12,14 @@ import org.slf4j.LoggerFactory;
 /**
  * Contabiliza cada tentativa facturável (L6): reserva antes do envio, liquida ou cobra a falha depois.
  * <p>
- * <b>Custo máximo admissível da entrada.</b> Antes do envio não há contagem de tokens. Usa-se como limite superior o
- * número de bytes UTF-8 do texto enviado mais uma margem fixa por pedido: nenhum token do fornecedor tem menos de um
- * byte de texto. Uma liquidação acima do reservado dispara o envelope na autoridade (bloqueio até decisão).
+ * <b>Estimativa da entrada.</b> Antes do envio não há contagem de tokens. A reserva usa uma <em>estimativa</em>: bytes
+ * UTF-8 do texto enviado mais uma margem fixa por pedido. Não é um limite provado da contabilização do fornecedor. O
+ * tecto rígido não depende dela: a autoridade exige uma margem que cobre o pior caso absoluto (janela de contexto +
+ * {@code max_tokens}) de todas as tentativas em simultâneo, uma liquidação acima do reservado dispara o envelope, e um
+ * custo desconhecido é cobrado pelo pior caso absoluto.
  * <p>
- * <b>Falhas.</b> Se a reserva for recusada, o pedido não é enviado. Se o envio falhar, a tentativa fica cobrada pelo
- * valor reservado. Se a liquidação não chegar à autoridade, a reserva fica por liquidar e continua a contar pelo valor
+ * <b>Falhas.</b> Se a reserva for recusada, o pedido não é enviado. Se o envio falhar, ou o fornecedor não reportar o
+ * consumo, a tentativa fica cobrada pelo pior caso absoluto. Se a liquidação não chegar à autoridade, a reserva fica por liquidar e continua a contar pelo valor
  * reservado: o tecto nunca fica exposto.
  */
 public class SpendMeter implements AutoCloseable {
