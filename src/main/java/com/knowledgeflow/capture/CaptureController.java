@@ -118,7 +118,7 @@ public class CaptureController {
             String sourceUrl, String sourceTitle, OffsetDateTime fetchedAt, OffsetDateTime lastSeenAt,
             String contentHash, String ingestionStatus, boolean current, boolean sourceChanged,
             boolean sourceRemoved, int consecutiveMisses, UUID previousVersionId, String legalReferences,
-            boolean simulated, CircuitEntry circuit) {}
+            String origin, CircuitEntry circuit) {}
 
     /** Entrada no circuito comum de tratamento e validação. */
     public record CircuitEntry(UUID qaId, String sourceSystem, String externalKey, String question,
@@ -138,20 +138,34 @@ public class CaptureController {
                     r.getAnswerRaw(), r.getSourceUrl(), r.getSourceTitle(), r.getFetchedAt(), r.getLastSeenAt(),
                     r.getContentHash(), r.getIngestionStatus().name(), !r.isSuperseded(), r.isSourceChanged(),
                     r.isSourceRemoved(), r.getConsecutiveMissCount(), r.getPreviousVersionId(),
-                    r.getDetectedLegalReferences(), simulated(r.getSourceUrl()), qa == null ? null : entry(qa)));
+                    r.getDetectedLegalReferences(), origin(r.getSourceUrl()), qa == null ? null : entry(qa)));
         }
         return out;
     }
 
-    /** Recolhido da fonte simulada local (127.0.0.1/localhost): conteúdo fictício. */
-    static boolean simulated(String url) {
+    /**
+     * Origem de um item, a partir do endereço registado no momento da recolha: {@code SIMULADA} (fonte local: anfitrião
+     * de retorno), {@code REAL} (anfitrião da fonte real, {@link #REAL_SOURCE_HOST}) ou {@code DESCONHECIDA} (endereço
+     * ausente, inválido ou de outro anfitrião) — nunca se presume real.
+     */
+    static String origin(String url) {
+        String host;
         try {
-            String host = URI.create(url).getHost();
-            return "127.0.0.1".equals(host) || "localhost".equals(host);
+            host = url == null ? null : URI.create(url).getHost();
         } catch (RuntimeException e) {
-            return false;
+            host = null;
         }
+        if (host == null) {
+            return "DESCONHECIDA";
+        }
+        host = host.toLowerCase(java.util.Locale.ROOT);
+        if (host.equals("127.0.0.1") || host.equals("localhost") || host.equals("[::1]") || host.equals("::1")) {
+            return "SIMULADA";
+        }
+        return REAL_SOURCE_HOST.equals(host) ? "REAL" : "DESCONHECIDA";
     }
+
+    static final String REAL_SOURCE_HOST = "info.portaldasfinancas.gov.pt";
 
     /** Tudo o que entrou no circuito comum pela recolha ou pela importação em massa. */
     @GetMapping("/circuit")

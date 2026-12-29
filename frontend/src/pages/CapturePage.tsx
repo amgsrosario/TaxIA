@@ -216,7 +216,7 @@ export function CapturePage() {
             {visible.map((i) => (
               <Fragment key={i.id}>
                 <tr onClick={() => setOpen(open === i.id ? null : i.id)} style={{ cursor: "pointer" }}>
-                  <td>{i.officialFaqId}{!i.current && " (versão anterior)"}{i.simulated && " · SIMULADO"}</td>
+                  <td>{i.officialFaqId}{!i.current && " (versão anterior)"}{` · ${i.origin}`}</td>
                   <td>{i.question}</td>
                   <td>{STATUS_LABEL[i.ingestionStatus] ?? i.ingestionStatus}{i.consecutiveMisses > 0 && ` · ausências: ${i.consecutiveMisses}`}</td>
                   <td>{fmt(i.fetchedAt)}</td>

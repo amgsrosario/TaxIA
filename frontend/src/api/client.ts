@@ -370,7 +370,7 @@ export type CaptureAcquiredItem = {
   sourceUrl: string; sourceTitle: string | null; fetchedAt: string; lastSeenAt: string; contentHash: string;
   ingestionStatus: string; current: boolean; sourceChanged: boolean; sourceRemoved: boolean;
   consecutiveMisses: number; previousVersionId: string | null; legalReferences: string | null;
-  simulated: boolean; circuit: CaptureCircuitEntry | null;
+  origin: "SIMULADA" | "REAL" | "DESCONHECIDA"; circuit: CaptureCircuitEntry | null;
 };
 export type CaptureRunResult = {
   runId: string; status: string;
