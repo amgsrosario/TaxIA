@@ -41,6 +41,9 @@ CREATE TABLE fin.price (
                                                   AND input_usd_per_mtok = round(input_usd_per_mtok, 6)),
     output_usd_per_mtok   numeric NOT NULL CHECK (output_usd_per_mtok > 0
                                                   AND output_usd_per_mtok = round(output_usd_per_mtok, 6)),
+    -- Janela de contexto do modelo (tokens de entrada aceites pelo fornecedor numa chamada): limite que não depende
+    -- da tokenização. Com max_tokens, dá o custo máximo absoluto de uma tentativa sem ferramentas.
+    context_window_tokens integer        NOT NULL CHECK (context_window_tokens > 0),
     source                text           NOT NULL,
     PRIMARY KEY (provider, model)
 );
@@ -99,6 +102,17 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'KF_FIN_IMMUTABLE: % de fin.envelope não é permitido', TG_OP;
 END $$;
+-- Na autoridade real (base kf_demo01_finance) só existe o envelope autorizado: nenhum outro pode ser criado, e
+-- nenhuma configuração da aplicação pode apontar para um envelope com outro saldo.
+CREATE FUNCTION fin.only_authorized_envelope() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_database() = 'kf_demo01_finance' AND NEW.id <> 'KF-DEMO-01' THEN
+        RAISE EXCEPTION 'KF_FIN_ENVELOPE_NOT_AUTHORIZED: só o envelope KF-DEMO-01 existe nesta autoridade';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER envelope_only_authorized BEFORE INSERT ON fin.envelope
+    FOR EACH ROW EXECUTE FUNCTION fin.only_authorized_envelope();
 CREATE TRIGGER envelope_immutable BEFORE UPDATE OR DELETE ON fin.envelope
     FOR EACH ROW EXECUTE FUNCTION fin.envelope_only_trip();
 CREATE TRIGGER price_immutable BEFORE UPDATE OR DELETE ON fin.price
@@ -179,6 +193,7 @@ DECLARE
     used integer;
     amount numeric;
     total numeric;
+    worst integer;
     rid uuid := gen_random_uuid();
 BEGIN
     SELECT * INTO env FROM fin.envelope WHERE id = p_envelope FOR UPDATE;
@@ -204,6 +219,16 @@ BEGIN
     SELECT count(*) INTO used FROM fin.entry WHERE envelope_id = p_envelope AND status = 'RESERVED';
     IF used >= env.max_in_flight THEN
         RAISE EXCEPTION 'KF_FIN_IN_FLIGHT: % tentativas por liquidar (máximo %)', used, env.max_in_flight;
+    END IF;
+    -- Margem suficiente: cobre, para todas as tentativas em simultâneo, o pior caso absoluto (janela de contexto
+    -- inteira + max_tokens), mesmo que a estimativa da entrada falhe.
+    SELECT pr.context_window_tokens INTO worst FROM fin.price pr WHERE pr.provider = p_provider AND pr.model = p_model;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'KF_FIN_UNKNOWN_MODEL: sem preço para %/%', p_provider, p_model;
+    END IF;
+    IF env.safety_margin_usd < env.max_in_flight * fin.cost(p_provider, p_model, worst, env.max_output_tokens) THEN
+        RAISE EXCEPTION 'KF_FIN_MARGIN: margem % insuficiente para % tentativas no pior caso de %/%',
+            env.safety_margin_usd, env.max_in_flight, p_provider, p_model;
     END IF;
     amount := fin.cost(p_provider, p_model, p_max_input_tokens, p_max_output_tokens);
     total := fin.committed(p_envelope);

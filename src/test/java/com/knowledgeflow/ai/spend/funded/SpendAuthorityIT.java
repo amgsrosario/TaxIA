@@ -39,7 +39,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
  */
 class SpendAuthorityIT {
 
-    static final PostgreSQLContainer<?> pg = PgContainers.pgvector().withDatabaseName("kf_demo01_finance");
+    static final PostgreSQLContainer<?> pg = PgContainers.pgvector().withDatabaseName("kf_l6_ensaio");
     static final String APP_PASSWORD = "it-only-" + java.util.UUID.randomUUID();
     static final String PROVIDER = "anthropic";
     static final String MODEL = "claude-haiku-4-5-20251001";
@@ -64,7 +64,7 @@ class SpendAuthorityIT {
         ownerDs.setUser(pg.getUsername());
         ownerDs.setPassword(pg.getPassword());
         owner = new JdbcTemplate(ownerDs);
-        owner.update("INSERT INTO fin.price VALUES (?, ?, 1.000000, 5.000000, 'teste')", PROVIDER, MODEL);
+        owner.update("INSERT INTO fin.price VALUES (?, ?, 1.000000, 5.000000, 1000, 'teste')", PROVIDER, MODEL);
         appDs = new PGSimpleDataSource();
         appDs.setUrl(pg.getJdbcUrl());
         appDs.setUser("kf_fin_app");
@@ -81,8 +81,23 @@ class SpendAuthorityIT {
         envelope = "IT-" + (++envelopeSeq);
     }
 
-    private JdbcSpendAuthority authority(String cap, int maxRequests, int maxIn, int maxOut) {
-        return authority(cap, maxRequests, maxIn, maxOut, "0", 1000);
+    static final int IN_FLIGHT = 50;
+    static final int CONTEXT_WINDOW = 1000; // preço de teste
+
+    /** Pior caso de uma tentativa no preço de teste: janela de contexto inteira + max_tokens. */
+    static BigDecimal worst(int maxOut) {
+        return new BigDecimal(CONTEXT_WINDOW).add(new BigDecimal(maxOut).multiply(new BigDecimal(5)))
+                .divide(new BigDecimal(1_000_000));
+    }
+
+    /**
+     * Envelope cujo valor disponível para reservas é {@code available}: o tecto na base é esse valor mais a margem
+     * exigida pela autoridade (IN_FLIGHT × pior caso).
+     */
+    private JdbcSpendAuthority authority(String available, int maxRequests, int maxIn, int maxOut) {
+        BigDecimal margin = worst(maxOut).multiply(new BigDecimal(IN_FLIGHT));
+        return authority(new BigDecimal(available).add(margin).toPlainString(), maxRequests, maxIn, maxOut,
+                margin.toPlainString(), IN_FLIGHT);
     }
 
     private JdbcSpendAuthority authority(String cap, int maxRequests, int maxIn, int maxOut, String margin,
@@ -90,7 +105,7 @@ class SpendAuthorityIT {
         owner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests, max_input_tokens, max_output_tokens,"
                 + " safety_margin_usd, max_in_flight) VALUES (?, ?::numeric, ?, ?, ?, ?::numeric, ?)",
                 envelope, cap, maxRequests, maxIn, maxOut, margin, maxInFlight);
-        return new JdbcSpendAuthority(appDs, new SpendAuthority.Identity("kf_demo01_finance", envelope,
+        return new JdbcSpendAuthority(appDs, new SpendAuthority.Identity("kf_l6_ensaio", envelope,
                 new BigDecimal(cap)));
     }
 
@@ -218,10 +233,10 @@ class SpendAuthorityIT {
         JdbcSpendAuthority wrongDb = new JdbcSpendAuthority(appDs,
                 new SpendAuthority.Identity("outra_base", envelope, cap));
         JdbcSpendAuthority wrongEnv = new JdbcSpendAuthority(appDs,
-                new SpendAuthority.Identity("kf_demo01_finance", "INEXISTENTE", cap));
+                new SpendAuthority.Identity("kf_l6_ensaio", "INEXISTENTE", cap));
         // Envelope com o nome esperado mas tecto diferente do autorizado: recusado.
         JdbcSpendAuthority wrongCap = new JdbcSpendAuthority(appDs,
-                new SpendAuthority.Identity("kf_demo01_finance", envelope, new BigDecimal("9.99")));
+                new SpendAuthority.Identity("kf_l6_ensaio", envelope, new BigDecimal("9.99")));
         assertThatThrownBy(() -> reserve(wrongDb)).isInstanceOf(SpendRefusedException.class)
                 .hasMessageContaining("não verificada");
         assertThatThrownBy(() -> reserve(wrongEnv)).isInstanceOf(SpendRefusedException.class);
@@ -238,7 +253,7 @@ class SpendAuthorityIT {
         assertThatThrownBy(() -> app.queryForList("SELECT * FROM fin.entry")).rootCause().hasMessageContaining("permission");
         assertThatThrownBy(() -> app.update("UPDATE fin.envelope SET cap_usd = 999"))
                 .rootCause().hasMessageContaining("permission");
-        assertThatThrownBy(() -> app.update("INSERT INTO fin.price VALUES ('x','y',0.1,0.1,'x')"))
+        assertThatThrownBy(() -> app.update("INSERT INTO fin.price VALUES ('x','y',0.1,0.1,1,'x')"))
                 .rootCause().hasMessageContaining("permission");
         assertThatThrownBy(() -> app.queryForList("SELECT * FROM fin.reconcile(?, now() - interval '1 day', now(),"
                 + " 0, 'x')", envelope)).rootCause().hasMessageContaining("permission");
@@ -312,7 +327,7 @@ class SpendAuthorityIT {
     @Test
     void precosComMaisDeSeisCasasRecusadosEEnvelopeKfDemo01SoComQuarentaDolares() {
         // Mais de seis casas: recusado, nunca arredondado (um arredondamento para baixo subestimaria as reservas).
-        assertThatThrownBy(() -> owner.update("INSERT INTO fin.price VALUES ('p', 'sete-casas', 0.0000015, 1, 'x')"))
+        assertThatThrownBy(() -> owner.update("INSERT INTO fin.price VALUES ('p', 'sete-casas', 0.0000015, 1, 1000, 'x')"))
                 .rootCause().hasMessageContaining("price_input_usd_per_mtok_check");
         assertThatThrownBy(() -> owner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests, max_input_tokens,"
                 + " max_output_tokens, safety_margin_usd, max_in_flight) VALUES ('KF-DEMO-01', 41, 1, 1, 1, 0, 1)"))
@@ -328,15 +343,26 @@ class SpendAuthorityIT {
 
     @Test
     void margemDeSegurancaETentativasEmSimultaneo() {
-        JdbcSpendAuthority a = authority("0.020", 100, 10_000, 2048, "0.008", 2);
+        String m2 = worst(2048).multiply(new BigDecimal(2)).toPlainString();
+        JdbcSpendAuthority a = authority(new BigDecimal("0.012").add(new BigDecimal(m2)).toPlainString(), 100,
+                10_000, 2048, m2, 2);
         reserve(a);
-        reserve(a); // 0,012 = tecto 0,020 − margem 0,008
+        reserve(a); // 0,012 = tecto − margem
         assertThatThrownBy(() -> reserve(a)).hasMessageContaining("KF_FIN_IN_FLIGHT");
         newEnvelope();
-        JdbcSpendAuthority b = authority("0.020", 100, 10_000, 2048, "0.008", 10);
+        String m10 = worst(2048).multiply(new BigDecimal(10)).toPlainString();
+        JdbcSpendAuthority b = authority(new BigDecimal("0.012").add(new BigDecimal(m10)).toPlainString(), 100,
+                10_000, 2048, m10, 10);
         b.settle(reserve(b), 1000, 1000, MODEL);
         b.settle(reserve(b), 1000, 1000, MODEL);
         assertThatThrownBy(() -> reserve(b)).hasMessageContaining("KF_FIN_CAP"); // 0,018 > 0,012
+    }
+
+    @Test
+    void margemInferiorAoPiorCasoDasTentativasEmSimultaneoRecusaTudo() {
+        // 4 tentativas × pior caso (1000 + 2048×5 por milhão = 0,01124) = 0,04496 > margem 0,04.
+        JdbcSpendAuthority a = authority("10.00", 100, 10_000, 2048, "0.04", 4);
+        assertThatThrownBy(() -> reserve(a)).hasMessageContaining("KF_FIN_MARGIN");
     }
 
     @Test
@@ -349,7 +375,7 @@ class SpendAuthorityIT {
         a.settle(r2, 0, 0, MODEL);
         assertThat(a.status().settledUsd()).isEqualByComparingTo("0.000001");
         // Um preço de 0,25 USD/MTok com 1 token dá 0,00000025 — não arredonda a zero.
-        owner.update("INSERT INTO fin.price VALUES (?, 'modelo-barato', 0.25, 0.25, 'teste')", PROVIDER);
+        owner.update("INSERT INTO fin.price VALUES (?, 'modelo-barato', 0.25, 0.25, 1000, 'teste')", PROVIDER);
         assertThat(a.reserve(PROVIDER, "modelo-barato", 1, 1, "IT").reservedUsd()).isEqualByComparingTo("0.0000005");
     }
 
@@ -392,6 +418,13 @@ class SpendAuthorityIT {
             assertThat(s.committedUsd()).isEqualByComparingTo("0");
             assertThat(a.reserve(PROVIDER, MODEL, 1000, 1024, "IT").reservedUsd())
                     .isEqualByComparingTo("0.00612"); // 1000×1 + 1024×5 por milhão
+            // Só o envelope autorizado existe nesta autoridade.
+            JdbcTemplate freshOwner = new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                    fresh.getJdbcUrl(), fresh.getUsername(), fresh.getPassword()));
+            assertThatThrownBy(() -> freshOwner.update("INSERT INTO fin.envelope (id, cap_usd, max_requests,"
+                    + " max_input_tokens, max_output_tokens, safety_margin_usd, max_in_flight)"
+                    + " VALUES ('OUTRO', 1000, 1, 1, 1, 0, 1)"))
+                    .rootCause().hasMessageContaining("KF_FIN_ENVELOPE_NOT_AUTHORIZED");
         }
     }
 
