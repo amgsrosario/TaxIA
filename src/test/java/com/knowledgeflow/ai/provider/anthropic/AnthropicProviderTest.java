@@ -80,6 +80,38 @@ class AnthropicProviderTest {
                 .isInstanceOf(AIConfigurationException.class);
     }
 
+    // ── L6: controlo financeiro ───────────────────────────────────────────────
+
+    @Test
+    void spendRequiredWithoutAuthorityRefusesToStart() {
+        assertThatThrownBy(() -> new AnthropicProvider(
+                propsWithAnthropicConfig("sk-ant-key", "claude-haiku-4-5-20251001"), httpProps(), null, true))
+                .isInstanceOf(AIConfigurationException.class)
+                .hasMessageContaining("L6");
+    }
+
+    @Test
+    void refusedReservationSendsNothing() {
+        java.util.concurrent.atomic.AtomicInteger reserves = new java.util.concurrent.atomic.AtomicInteger();
+        var authority = new com.knowledgeflow.ai.spend.funded.SpendAuthority() {
+            public Identity expectedIdentity() { return new Identity("db", "env"); }
+            public Reservation reserve(String p, String m, int in, int out, String purpose) {
+                reserves.incrementAndGet();
+                throw new com.knowledgeflow.ai.spend.SpendRefusedException("KF_FIN_CAP");
+            }
+            public java.math.BigDecimal settle(Reservation r, long i, long o, String m) { throw new AssertionError(); }
+            public java.math.BigDecimal fail(Reservation r, String d) { throw new AssertionError(); }
+            public Status status() { throw new AssertionError(); }
+        };
+        var provider = new AnthropicProvider(propsWithAnthropicConfig("sk-ant-key", "claude-haiku-4-5-20251001"),
+                httpProps(), new com.knowledgeflow.ai.spend.funded.SpendMeter(authority), true);
+
+        assertThatThrownBy(() -> provider.generate(new com.knowledgeflow.ai.AIRequest("Pergunta")))
+                .isInstanceOf(com.knowledgeflow.ai.spend.SpendRefusedException.class);
+        // Uma só reserva: a recusa não é transitória, não há repetição nem envio.
+        org.assertj.core.api.Assertions.assertThat(reserves.get()).isEqualTo(1);
+    }
+
     // ── F1.1: provider é neutro de domínio ────────────────────────────────────
 
     @Test
