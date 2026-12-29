@@ -345,3 +345,78 @@ export function fetchHealth(): Promise<{ status: string }> {
   // /api/v1/health (permitAll) — o /actuator está fora da configuração CORS.
   return request<{ status: string }>("GET", "/api/v1/health");
 }
+
+// ── KF-CAP-01: captação de conhecimento (aplicação experimental) ─────────────
+
+export type CaptureRunView = {
+  id: string; mode: string; status: string; startedAt: string; finishedAt: string | null;
+  reportJson: string | null; errorMessage: string | null;
+};
+export type CaptureScheduleStatus = {
+  enabled: boolean; suspended: boolean; running: boolean; interval: string; maxRuns: number;
+  runsDone: number; skippedOverlap: number; lastStart: string | null; lastOutcome: string;
+};
+export type CaptureOverview = {
+  sourceMode: "SIMULADO" | "REAL"; sourceLabel: string; collectionAllowedHere: boolean; sourceBaseUrl: string; allowedHosts: string[];
+  collectionEnabled: boolean; collectSourceSystem: string; importSources: string[];
+  schedule: CaptureScheduleStatus; simulatedSourceState: number | null; recentRuns: CaptureRunView[];
+};
+export type CaptureCircuitEntry = {
+  qaId: string; sourceSystem: string; externalKey: string | null; question: string; curationStatus: string;
+  published: boolean; usableInAnswers: boolean; enteredAt: string;
+};
+export type CaptureAcquiredItem = {
+  id: string; officialFaqId: string; subcategory: string | null; question: string; answer: string;
+  sourceUrl: string; sourceTitle: string | null; fetchedAt: string; lastSeenAt: string; contentHash: string;
+  ingestionStatus: string; current: boolean; sourceChanged: boolean; sourceRemoved: boolean;
+  consecutiveMisses: number; previousVersionId: string | null; legalReferences: string | null;
+  origin: "SIMULADA" | "REAL" | "DESCONHECIDA"; circuit: CaptureCircuitEntry | null;
+};
+export type CaptureRunResult = {
+  runId: string; status: string;
+  report: Record<string, unknown> & { newItems?: number; changedItems?: number; unchangedItems?: number };
+};
+export type QaImportReport = {
+  totalRows: number; imported: number; updated: number; skipped: number; duplicated: number; invalid: number;
+  warnings: number; dryRun: boolean;
+  issues: { rowNumber: number; externalKey: string | null; type: string; message: string }[];
+};
+
+export const captureApi = {
+  overview: () => request<CaptureOverview>("GET", "/api/v1/admin/capture/overview"),
+  acquired: () => request<CaptureAcquiredItem[]>("GET", "/api/v1/admin/capture/acquired"),
+  circuit: () => request<CaptureCircuitEntry[]>("GET", "/api/v1/admin/capture/circuit"),
+  collect: () => request<CaptureRunResult>("POST", "/api/v1/admin/capture/collect", {}),
+  suspend: () => request<CaptureScheduleStatus>("POST", "/api/v1/admin/capture/schedule/suspend"),
+  resume: () => request<CaptureScheduleStatus>("POST", "/api/v1/admin/capture/schedule/resume"),
+  setSimulatedState: (state: 1 | 2) =>
+    request<{ state: number }>("POST", `/api/v1/admin/capture/simulated-source/state/${state}`),
+};
+
+/** Importação em massa (JSON), pelo endpoint de importação de Q&A existente. */
+export async function importQaJson(file: File, sourceSystem: string, dryRun: boolean): Promise<QaImportReport> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("request", new Blob([JSON.stringify({ format: "JSON", sourceSystem, dryRun, limit: 0 })],
+    { type: "application/json" }));
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}/api/v1/admin/knowledge/qa/import`, {
+      method: "POST",
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      body: form,
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK", "Não foi possível contactar o servidor TaxIA.");
+  }
+  if (response.status === 401) {
+    onUnauthorized?.();
+    throw new ApiError(401, "UNAUTHORIZED", friendlyMessage(401, null));
+  }
+  if (!response.ok) {
+    let errorBody: ApiErrorBody | null = null;
+    try { errorBody = (await response.json()) as ApiErrorBody; } catch { /* sem corpo */ }
+    throw new ApiError(response.status, errorBody?.code ?? "ERROR", friendlyMessage(response.status, errorBody));
+  }
+  return (await response.json()) as QaImportReport;
+}

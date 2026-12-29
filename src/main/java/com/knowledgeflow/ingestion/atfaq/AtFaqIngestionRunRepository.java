@@ -7,4 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface AtFaqIngestionRunRepository extends JpaRepository<AtFaqIngestionRun, UUID> {
 
     Optional<AtFaqIngestionRun> findByIdAndOrganizationId(UUID id, UUID organizationId);
+
+    /** KF-CAP-01: execuções mais recentes. */
+    java.util.List<AtFaqIngestionRun> findTop20ByOrganizationIdOrderByStartedAtDesc(UUID organizationId);
 }

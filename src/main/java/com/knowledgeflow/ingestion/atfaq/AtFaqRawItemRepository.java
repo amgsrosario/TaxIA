@@ -14,6 +14,9 @@ public interface AtFaqRawItemRepository extends JpaRepository<AtFaqRawItem, UUID
 
     long countByOrganizationIdAndSupersededFalse(UUID organizationId);
 
+    /** KF-CAP-01: todas as versões recolhidas (activas e substituídas), para consulta da proveniência. */
+    List<AtFaqRawItem> findByOrganizationIdOrderByOfficialFaqIdAscFetchedAtAsc(UUID organizationId);
+
     List<AtFaqRawItem> findByOrganizationIdAndSourceUrlAndSupersededFalse(
             UUID organizationId, String sourceUrl);
 }
