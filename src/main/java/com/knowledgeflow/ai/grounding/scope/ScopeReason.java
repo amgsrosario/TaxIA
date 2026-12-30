@@ -8,6 +8,8 @@ public enum ScopeReason {
     NOT_APPLICABLE,
     /** Impostos sem intersecção. */
     DOMAIN_MISMATCH,
+    /** A Q&amp;A pertence a um imposto que a pergunta exclui expressamente (KF-DEMO-PARCEIRO I1). */
+    DOMAIN_EXCLUDED_BY_QUESTION,
     /** Categoria(s) de rendimentos da pergunta não cobertas pela Q&amp;A. */
     CATEGORY_NOT_COVERED,
     /** Operações sem intersecção. */

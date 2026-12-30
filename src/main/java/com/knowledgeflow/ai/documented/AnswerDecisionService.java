@@ -260,8 +260,11 @@ public class AnswerDecisionService {
             }
         }
 
+        // I3 (KF-DEMO-PARCEIRO): numa resposta-limite o próprio texto explica o motivo (recuperação,
+        // aplicabilidade, suficiência ou fundamentação); uma limitação genérica repetia-o e, sem fontes,
+        // aludia a "fontes disponíveis" que não existem.
         if (isLimitAnswer(supportStatus)) {
-            limitations.add("As fontes disponíveis não permitem fechar uma conclusão fiscal actual segura.");
+            // sem limitação genérica
         } else if (supportStatus != AnswerSupportStatus.SUPPORTED || hasOnlyWeakSources
                 || hasUncertainFreshness || hasOnlyDerivative || lacksMaterialDiversity) {
             limitations.add("A resposta baseia-se no suporte documental disponível e deve ser "

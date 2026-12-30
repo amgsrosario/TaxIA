@@ -37,6 +37,21 @@ class ValidatedCasesExclusionPostgresIT {
     static final PostgreSQLContainer<?> other = PgContainers.pgvector().withDatabaseName("outra_base");
 
     private static final UUID ORG = UUID.randomUUID();
+    private static final String QA_SHORT_ANSWER = "síntese validada";
+    private static final int QA_VERSION = 3;
+
+    /** I2 na consulta integrada: a Q&A traz a síntese e a versão; um DOCUMENT traz nulos. */
+    private static void assertI2Columns(List<RetrievedCase> results) {
+        for (RetrievedCase r : results) {
+            if (r.sourceKind() == SourceKind.KNOWLEDGE_QA) {
+                assertThat(r.shortAnswer()).isEqualTo(QA_SHORT_ANSWER);
+                assertThat(r.unitVersion()).isEqualTo(QA_VERSION);
+            } else {
+                assertThat(r.shortAnswer()).isNull();
+                assertThat(r.unitVersion()).isNull();
+            }
+        }
+    }
 
     @Test
     @DisplayName("knowledgeflow_pilot: excluídos mesmo com a propriedade ligada; Q&A encontrada; casos intactos")
@@ -44,6 +59,7 @@ class ValidatedCasesExclusionPostgresIT {
         JdbcTemplate jdbc = seeded(pilot);
         List<RetrievedCase> results = search(jdbc, true);
         assertThat(results).extracting(RetrievedCase::sourceKind).containsExactly(SourceKind.KNOWLEDGE_QA);
+        assertI2Columns(results);
         // Política decidida noutra base e pesquisa feita depois na piloto: a própria consulta recusa.
         var elsewhere = new DriverManagerDataSource(other.getJdbcUrl(), other.getUsername(), other.getPassword());
         ValidatedCasesPolicy included = new ValidatedCasesPolicy(true, elsewhere);
@@ -57,8 +73,12 @@ class ValidatedCasesExclusionPostgresIT {
     @DisplayName("outra base: propriedade desligada exclui; ligada inclui (controlo)")
     void otherDatabaseFollowsTheProperty() {
         JdbcTemplate jdbc = seeded(other);
-        assertThat(search(jdbc, false)).extracting(RetrievedCase::sourceKind).containsExactly(SourceKind.KNOWLEDGE_QA);
-        assertThat(search(jdbc, true)).hasSize(5).extracting(RetrievedCase::sourceKind).containsOnly(SourceKind.DOCUMENT);
+        List<RetrievedCase> qaOnly = search(jdbc, false);
+        assertThat(qaOnly).extracting(RetrievedCase::sourceKind).containsExactly(SourceKind.KNOWLEDGE_QA);
+        assertI2Columns(qaOnly);
+        List<RetrievedCase> withCases = search(jdbc, true);
+        assertThat(withCases).hasSize(5).extracting(RetrievedCase::sourceKind).containsOnly(SourceKind.DOCUMENT);
+        assertI2Columns(withCases);
         assertCasesUntouched(jdbc);
     }
 
@@ -101,8 +121,9 @@ class ValidatedCasesExclusionPostgresIT {
         }
         UUID qa = UUID.randomUUID();
         jdbc.update("INSERT INTO knowledge_question_answers(id, organization_id, original_question, original_answer, "
-                + "technical_answer, curation_status, published_at, created_at, updated_at) "
-                + "VALUES (?, ?, 'p', 'r', 'r técnica', 'VALIDATED', ?, ?, ?)", qa, ORG, now, now, now);
+                + "technical_answer, short_answer, version, curation_status, published_at, created_at, updated_at) "
+                + "VALUES (?, ?, 'p', 'r', 'r técnica', ?, ?, 'VALIDATED', ?, ?, ?)",
+                qa, ORG, QA_SHORT_ANSWER, QA_VERSION, now, now, now);
         jdbc.update("INSERT INTO knowledge_qa_embeddings(knowledge_qa_id, embedding) VALUES (?, ?::vector)",
                 qa, vector(0.5f).toString());
         return jdbc;

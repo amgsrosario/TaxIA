@@ -345,3 +345,32 @@ export function fetchHealth(): Promise<{ status: string }> {
   // /api/v1/health (permitAll) — o /actuator está fora da configuração CORS.
   return request<{ status: string }>("GET", "/api/v1/health");
 }
+
+// ── M1: conversa governada (experimental) ────────────────────────────────────
+
+export type ConversationFact = {
+  marker: string; label: string; state: "DECLARED" | "ESTABLISHED" | "DENIED" | "CONTRADICTED"; turn: number;
+  evidence: string;
+};
+export type ConversationPending = { marker: string; unitId: string; unitTitle: string; text: string };
+export type ConversationUnitDecision = {
+  unitId: string; title: string; similarity: number; decision: string; missingFacts: string[];
+};
+export type ConversationTurn = {
+  number: number; at: string; message: string; effectiveQuestion: string; followUp: boolean;
+  outcome: "ANSWER" | "ANSWER_LIMITED" | "FACTS_INSUFFICIENT" | "NOT_APPLICABLE" | "KNOWLEDGE_INSUFFICIENT";
+  reply: string; complementaryQuestion: ConversationPending | null; factsAfter: ConversationFact[];
+  units: ConversationUnitDecision[];
+  answer: { projectedAnswer?: import("./types").AnswerProjection; providerCalled?: boolean; focused?: boolean } | null;
+};
+export type ConversationView = {
+  id: string; startedAt: string; anchorQuestion: string | null; facts: ConversationFact[];
+  pending: ConversationPending | null; turns: ConversationTurn[];
+};
+
+export const conversationApi = {
+  start: () => request<ConversationView>("POST", "/api/v1/admin/ai/conversations"),
+  get: (id: string) => request<ConversationView>("GET", `/api/v1/admin/ai/conversations/${id}`),
+  turn: (id: string, message: string) =>
+    request<ConversationTurn>("POST", `/api/v1/admin/ai/conversations/${id}/turns`, { message }),
+};

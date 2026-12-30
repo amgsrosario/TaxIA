@@ -120,8 +120,10 @@ class AnswerDecisionServiceTest {
 
         assertThat(decision.answerType()).isEqualTo(AnswerType.RESPOSTA_LIMITE);
         assertThat(decision.parecerRequirement()).isEqualTo(ParecerRequirement.REQUIRED);
-        // Resposta-limite não é não-resposta: dá orientação de próximos passos e limitações.
-        assertThat(decision.limitations()).isNotEmpty();
+        // Resposta-limite não é não-resposta: dá orientação de próximos passos. Desde o I3
+        // (KF-DEMO-PARCEIRO) o motivo está no próprio texto da resposta-limite e não se repete numa
+        // limitação genérica.
+        assertThat(decision.limitations()).isEmpty();
         assertThat(decision.nextSteps()).anyMatch(s -> s.contains("Reformular"));
     }
 

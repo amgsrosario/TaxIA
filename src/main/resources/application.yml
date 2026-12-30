@@ -46,6 +46,11 @@ springdoc:
     path: /swagger-ui.html
 
 knowledgeflow:
+  # KF-DEMO-PARCEIRO I4: registo local de perguntas e respostas, só no ambiente isolado de demonstração.
+  demo:
+    transcript:
+      enabled: ${KNOWLEDGEFLOW_DEMO_TRANSCRIPT_ENABLED:false}
+      path: ${KNOWLEDGEFLOW_DEMO_TRANSCRIPT_PATH:}
   security:
     jwt:
       issuer: ${KNOWLEDGEFLOW_JWT_ISSUER:knowledgeflow-backend}
@@ -126,6 +131,10 @@ knowledgeflow:
     # M0: casos VALIDATED (knowledge_cases) na pesquisa RAG. Na knowledgeflow_pilot ficam sempre excluídos
     # (ValidatedCasesPolicy), seja qual for este valor.
     validated-cases-enabled: ${RAG_VALIDATED_CASES_ENABLED:true}
+    # M1: recuperação híbrida (semântica + texto completo em português, fusão RRF). Não altera a admissão.
+    hybrid:
+      enabled: ${RAG_HYBRID_ENABLED:false}
+      lexical-k: ${RAG_HYBRID_LEXICAL_K:5}
     embeddings:
       base-url: ${EMBEDDINGS_SERVICE_URL:http://localhost:8000}
       top-k: ${RAG_TOP_K:5}
@@ -141,5 +150,9 @@ knowledgeflow:
     minimum-relevance-score: ${GROUNDING_MIN_SCORE:0.88}
     reject-unsupported-sensitive-claims: ${GROUNDING_REJECT_UNSUPPORTED:true}
     skip-provider-when-context-insufficient: ${GROUNDING_SKIP_PROVIDER:true}
+    # KF-DEMO-PARCEIRO I2 (experimental): legacy | governed; limiar mínimo de recuperação do modo governed.
+    composition:
+      mode: ${GROUNDING_COMPOSITION_MODE:legacy}
+      minimum-score: ${GROUNDING_GOVERNED_MIN_SCORE:0.85}
     scope-gate:
       enabled: ${GROUNDING_SCOPE_GATE_ENABLED:true}

@@ -10,6 +10,8 @@ import org.springframework.stereotype.Component;
  * qualquer dos lados — nunca é contradição.
  *
  * <ul>
+ *   <li>Exclusão expressa (KF-DEMO-PARCEIRO I1): a pergunta exclui um imposto da candidata ("não é
+ *       IRC") → {@code DOMAIN_EXCLUDED_BY_QUESTION}, mesmo que a candidata tenha outros impostos.</li>
  *   <li>Imposto: ambos indicam imposto(s) e não há nenhum em comum → {@code DOMAIN_MISMATCH}
  *       (uma pergunta sobre vários impostos passa se um deles for o da candidata).</li>
  *   <li>Categoria: ambos indicam categoria(s) e a candidata não cobre todas as da pergunta →
@@ -29,6 +31,11 @@ import org.springframework.stereotype.Component;
 public class ScopeCompatibilityGate {
 
     public ScopeDecision decide(FiscalScope query, FiscalScope candidate) {
+        // I1: um imposto expressamente excluído pela pergunta rejeita a candidata que o tenha entre os
+        // seus, também quando a candidata tem outros impostos (regra conservadora: só pode rejeitar).
+        if (candidate.domains().stream().anyMatch(query.excludedDomains()::contains)) {
+            return ScopeDecision.reject(ScopeReason.DOMAIN_EXCLUDED_BY_QUESTION);
+        }
         if (!query.domains().isEmpty() && !candidate.domains().isEmpty()
                 && query.domains().stream().noneMatch(candidate.domains()::contains)) {
             return ScopeDecision.reject(ScopeReason.DOMAIN_MISMATCH);

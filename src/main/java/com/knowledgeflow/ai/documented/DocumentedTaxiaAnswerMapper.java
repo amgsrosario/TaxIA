@@ -70,7 +70,7 @@ public class DocumentedTaxiaAnswerMapper {
      * @return resposta documentada equivalente
      */
     public DocumentedTaxiaAnswer fromGroundedResponse(String question, GroundedAIResponse grounded) {
-        return build(question, grounded, mapSources(grounded.sources(), grounded.supportStatus()),
+        return build(question, grounded, mapSources(grounded.sources(), sourcesStatus(grounded)),
                 FoundationGovernance.notAssessed());
     }
 
@@ -81,7 +81,7 @@ public class DocumentedTaxiaAnswerMapper {
      */
     public DocumentedTaxiaAnswer fromGroundedResponse(
             String question, GroundedAIResponse grounded, List<ResolvedAnswerSource> resolvedSources) {
-        return build(question, grounded, mapResolvedSources(resolvedSources, grounded.supportStatus()),
+        return build(question, grounded, mapResolvedSources(resolvedSources, sourcesStatus(grounded)),
                 FoundationGovernance.notAssessed());
     }
 
@@ -94,7 +94,7 @@ public class DocumentedTaxiaAnswerMapper {
             FoundationGovernance governance) {
         java.util.Objects.requireNonNull(governance, "governance is required (M4B)");
         // CRITICAL (ADR-007): as fontes ficam como enquadramento — não sustentam uma conclusão exposta.
-        AnswerSupportStatus sourcesStatus = suppressesGeneratedAnswer(governance) ? null : grounded.supportStatus();
+        AnswerSupportStatus sourcesStatus = suppressesGeneratedAnswer(governance) ? null : sourcesStatus(grounded);
         return build(question, grounded, mapResolvedSources(resolvedSources, sourcesStatus), governance);
     }
 
@@ -107,8 +107,14 @@ public class DocumentedTaxiaAnswerMapper {
         // As fontes mantêm-se (a Resposta-limite organiza enquadramento e fontes — política §6).
         String answerBody = suppressesGeneratedAnswer(governance) ? CRITICAL_LIMIT_ANSWER : grounded.answer();
 
+        // I2: na composição literal a parte não abrangida é comunicada na própria resposta; não é, por
+        // si, motivo de recomendação profissional. A decisão (parecer, passos, limitações) segue o risco,
+        // a validação humana e as fontes, como numa resposta sem lacuna; só o tipo e a confiança reflectem
+        // o carácter parcial.
+        boolean literalPartial = grounded.literalComposition()
+                && supportStatus == AnswerSupportStatus.PARTIALLY_SUPPORTED;
         AnswerDecision decision = answerDecisionService.decide(
-                supportStatus,
+                literalPartial ? AnswerSupportStatus.SUPPORTED : supportStatus,
                 grounded.requiresHumanValidation(),
                 sources,
                 grounded.limitations(),
@@ -129,13 +135,14 @@ public class DocumentedTaxiaAnswerMapper {
                 null,
                 answerBody,
                 answerBody,
-                decision.answerType(),
+                literalPartial && decision.answerType() == AnswerType.CONSULTA_DOCUMENTADA
+                        ? AnswerType.CONSULTA_DOCUMENTADA_COM_LIMITACOES : decision.answerType(),
                 supportStatus,
                 governance.aggregatedRiskLevel(),
                 decision.parecerRequirement(),
                 VisibilityLevel.INTERNAL,
                 decision.overallFreshnessStatus(),
-                decision.confidenceSummary(),
+                confidenceSummary(grounded, decision),
                 decision.limitations(),
                 List.of(),
                 safeList(grounded.missingInformation()),
@@ -144,6 +151,43 @@ public class DocumentedTaxiaAnswerMapper {
                 decision.warnings(),
                 decision.nextSteps(),
                 internalDiagnostics);
+    }
+
+    /**
+     * I2: na composição literal as fontes são a informação reproduzida, não suporte de uma conclusão;
+     * a selecção automática não demonstra esse suporte, pelo que nunca são marcadas como tal.
+     */
+    private static AnswerSupportStatus sourcesStatus(GroundedAIResponse grounded) {
+        return grounded.literalComposition() ? null : grounded.supportStatus();
+    }
+
+    static final String LITERAL_COMPOSITION_CONFIDENCE =
+            "Informação validada reproduzida integralmente; a selecção como pertinente foi automática e "
+            + "não demonstra que a pergunta fique integralmente abrangida.";
+
+    static final String LITERAL_PARTIAL_CONFIDENCE = "Parte da pergunta não é abrangida pela informação apresentada.";
+
+    /**
+     * I2: na composição literal a confiança declara só o que foi verificado (reprodução integral de
+     * informação validada e selecção automática), nunca suficiência para resposta profissional.
+     * O texto de risco, quando existe, mantém-se.
+     */
+    private static String confidenceSummary(GroundedAIResponse grounded, AnswerDecision decision) {
+        AnswerSupportStatus st = grounded.supportStatus();
+        if (!grounded.literalComposition()
+                || (st != AnswerSupportStatus.SUPPORTED && st != AnswerSupportStatus.PARTIALLY_SUPPORTED)) {
+            return decision.confidenceSummary();
+        }
+        String base = st == AnswerSupportStatus.PARTIALLY_SUPPORTED
+                ? LITERAL_COMPOSITION_CONFIDENCE + " " + LITERAL_PARTIAL_CONFIDENCE
+                : LITERAL_COMPOSITION_CONFIDENCE;
+        String c = decision.confidenceSummary();
+        if (c != null && c.startsWith("Suporte documental")) {
+            int risk = c.indexOf("Fundamento de risco");
+            if (risk < 0) risk = c.indexOf("Risco de um fundamento");
+            return risk < 0 ? base : base + " " + c.substring(risk);
+        }
+        return c;
     }
 
     /** Se a conclusão gerada pelo LLM deve ser suprimida (fundamento CRITICAL usado, ADR-007). */

@@ -13,13 +13,24 @@ import java.util.Set;
 public record FiscalScope(
         Set<TaxDomain> domains,
         Set<IncomeCategory> incomeCategories,
-        Set<FiscalOperation> operations
+        Set<FiscalOperation> operations,
+        Set<TaxDomain> excludedDomains
 ) {
 
+    /**
+     * {@code excludedDomains}: impostos que a pergunta exclui expressamente ("não é IRC", "sem ser
+     * IRC", "fora do IRC") — KF-DEMO-PARCEIRO I1. Nunca estão também em {@code domains}. A dúvida, a
+     * comparação e a referência contextual não são exclusão. Vazio para as Q&amp;A candidatas.
+     */
     public FiscalScope {
         domains = Collections.unmodifiableSet(copy(domains, TaxDomain.class));
         incomeCategories = Collections.unmodifiableSet(copy(incomeCategories, IncomeCategory.class));
         operations = Collections.unmodifiableSet(copy(operations, FiscalOperation.class));
+        excludedDomains = Collections.unmodifiableSet(copy(excludedDomains, TaxDomain.class));
+    }
+
+    public FiscalScope(Set<TaxDomain> domains, Set<IncomeCategory> incomeCategories, Set<FiscalOperation> operations) {
+        this(domains, incomeCategories, operations, Set.of());
     }
 
     private static <E extends Enum<E>> EnumSet<E> copy(Set<E> values, Class<E> type) {

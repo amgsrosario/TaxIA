@@ -65,9 +65,25 @@ public class FiscalScopeFilter {
         return new FiscalScopeFilter(null, null, null, null, false);
     }
 
+    /**
+     * Candidatos mantidos e contagem dos motivos de rejeição (I3: motivo das respostas-limite). M1: por candidato
+     * (Q&amp;A de origem), o motivo da decisão e os marcadores exigidos que não estavam afirmados.
+     */
+    public record FilterOutcome(List<RetrievedCase> kept, Map<ScopeReason, Integer> rejectedReasons,
+            Map<UUID, ScopeReason> reasonByQa, Map<UUID, Set<ApplicabilityMarker>> missingRequiredByQa) {
+
+        public FilterOutcome(List<RetrievedCase> kept, Map<ScopeReason, Integer> rejectedReasons) {
+            this(kept, rejectedReasons, Map.of(), Map.of());
+        }
+    }
+
     public List<RetrievedCase> filter(String question, List<RetrievedCase> candidates) {
+        return filterDetailed(question, candidates).kept();
+    }
+
+    public FilterOutcome filterDetailed(String question, List<RetrievedCase> candidates) {
         if (!enabled || candidates == null || candidates.isEmpty()) {
-            return candidates == null ? List.of() : candidates;
+            return new FilterOutcome(candidates == null ? List.of() : candidates, Map.of());
         }
 
         Set<UUID> qaIds = new LinkedHashSet<>();
@@ -81,8 +97,15 @@ public class FiscalScopeFilter {
         if (!qaIds.isEmpty()) {
             try {
                 queryScope = classifier.classify(question);
-                queryMarkers = detector.detect(question, queryScope);
-                affirmedMarkers = detector.detectAffirmed(question, queryScope);
+                // M1: os factos esclarecidos na conversa somam-se aos detectados; os negados deixam de contar.
+                ConversationFacts facts = ConversationFacts.current();
+                queryMarkers = facts.mergePresent(detector.detect(question, queryScope));
+                affirmedMarkers = facts.mergeAffirmed(detector.detectAffirmed(question, queryScope));
+                if (!facts.affirmed().isEmpty() || !facts.negated().isEmpty() || !facts.unresolved().isEmpty()) {
+                    com.knowledgeflow.ai.transcript.GroundingTrace.fact("conversationFacts", String.valueOf(facts));
+                }
+                com.knowledgeflow.ai.transcript.GroundingTrace.fact("queryScope", String.valueOf(queryScope));
+                com.knowledgeflow.ai.transcript.GroundingTrace.fact("queryMarkers", String.valueOf(queryMarkers));
                 candidateScopes = loader.load(qaIds);
             } catch (RuntimeException e) {
                 technicalFailure = true;
@@ -93,6 +116,9 @@ public class FiscalScopeFilter {
 
         List<RetrievedCase> kept = new ArrayList<>(candidates.size());
         Map<ScopeReason, Integer> counts = new EnumMap<>(ScopeReason.class);
+        Map<ScopeReason, Integer> rejected = new EnumMap<>(ScopeReason.class);
+        Map<UUID, ScopeReason> reasonByQa = new java.util.LinkedHashMap<>();
+        Map<UUID, Set<ApplicabilityMarker>> missingByQa = new java.util.LinkedHashMap<>();
         for (RetrievedCase candidate : candidates) {
             CandidateScope candidateScope = candidate.sourceQaId() == null
                     ? null : candidateScopes.get(candidate.sourceQaId());
@@ -105,6 +131,17 @@ public class FiscalScopeFilter {
                 decision = gate.decide(queryScope, queryMarkers, affirmedMarkers, candidateScope);
             }
             counts.merge(decision.reason(), 1, Integer::sum);
+            if (candidate.sourceQaId() != null) {
+                reasonByQa.putIfAbsent(candidate.sourceQaId(), decision.reason());
+                if (decision.reason() == ScopeReason.APPLICABILITY_CONTEXT_MISSING && candidateScope != null) {
+                    Set<ApplicabilityMarker> missing = java.util.EnumSet.noneOf(ApplicabilityMarker.class);
+                    missing.addAll(candidateScope.requiredContext());
+                    missing.removeAll(affirmedMarkers);
+                    missingByQa.putIfAbsent(candidate.sourceQaId(), Set.copyOf(missing));
+                }
+            }
+            com.knowledgeflow.ai.transcript.GroundingTrace.decision(candidate.sourceQaId(), candidate.title(),
+                    candidate.similarity(), "scope", (decision.allowed() ? "ALLOWED:" : "REJECTED:") + decision.reason());
             if (log.isDebugEnabled()) {
                 log.debug("Scope gate candidate: sourceQaId={}, score={}, allowed={}, reason={}, query={}, "
                                 + "queryMarkers={}, candidate={}",
@@ -113,12 +150,15 @@ public class FiscalScopeFilter {
             }
             if (decision.allowed()) {
                 kept.add(candidate);
+            } else {
+                rejected.merge(decision.reason(), 1, Integer::sum);
             }
         }
 
         log.info("Scope gate: received={}, kept={}, rejected={}, reasons={}, dictionary={}, applicabilityVocabulary={}",
                 candidates.size(), kept.size(), candidates.size() - kept.size(), counts,
                 FiscalScopeClassifier.DICTIONARY_VERSION, ApplicabilityMarkerDetector.VOCABULARY_VERSION);
-        return List.copyOf(kept);
+        return new FilterOutcome(List.copyOf(kept), java.util.Collections.unmodifiableMap(rejected),
+                java.util.Collections.unmodifiableMap(reasonByQa), java.util.Collections.unmodifiableMap(missingByQa));
     }
 }

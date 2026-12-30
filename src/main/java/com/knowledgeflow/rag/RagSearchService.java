@@ -29,7 +29,9 @@ public class RagSearchService {
                    kc.content,
                    1 - (kce.embedding <=> ?::vector) AS similarity,
                    'DOCUMENT'     AS source_kind,
-                   NULL           AS source_qa_id
+                   NULL           AS source_qa_id,
+                   NULL           AS short_answer,
+                   NULL::integer  AS unit_version
             FROM knowledge_case_embeddings kce
             JOIN knowledge_cases kc ON kc.id = kce.knowledge_case_id
             WHERE kc.organization_id = ?
@@ -45,7 +47,9 @@ public class RagSearchService {
                    COALESCE(kqa.technical_answer, kqa.short_answer)         AS content,
                    1 - (kqae.embedding <=> ?::vector)                       AS similarity,
                    'KNOWLEDGE_QA' AS source_kind,
-                   kqa.id::text   AS source_qa_id
+                   kqa.id::text   AS source_qa_id,
+                   kqa.short_answer AS short_answer,
+                   kqa.version    AS unit_version
             FROM knowledge_qa_embeddings kqae
             JOIN knowledge_question_answers kqa ON kqa.id = kqae.knowledge_qa_id
             WHERE kqa.organization_id = ?
@@ -73,6 +77,14 @@ public class RagSearchService {
         this.props = props;
         this.metrics = metrics;
         this.validatedCasesPolicy = validatedCasesPolicy;
+    }
+
+    /** M1: recuperação híbrida, opcional (ausente nos testes que constroem o serviço directamente). */
+    private HybridRetrieval hybrid;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHybridRetrieval(HybridRetrieval hybrid) {
+        this.hybrid = hybrid;
     }
 
     public List<RetrievedCase> findSimilar(UUID organizationId, String question) {
@@ -110,9 +122,14 @@ public class RagSearchService {
                         rs.getDouble("similarity"),
                         SourceKind.valueOf(rs.getString("source_kind")),
                         rs.getString("source_qa_id") != null
-                                ? UUID.fromString(rs.getString("source_qa_id")) : null),
+                                ? UUID.fromString(rs.getString("source_qa_id")) : null,
+                        rs.getString("short_answer"),
+                        (Integer) rs.getObject("unit_version")),
                 params.toArray());
 
+        if (hybrid != null && hybrid.enabled()) {
+            results = hybrid.augment(organizationId, question, vectorLiteral, results);
+        }
         metrics.recordRagQuery(System.currentTimeMillis() - start);
         log.debug("RAG search complete — org: {}, results: {}, totalElapsed: {}ms",
                 organizationId, results.size(), System.currentTimeMillis() - start);
@@ -136,7 +153,16 @@ public class RagSearchService {
             String content,
             double similarity,
             SourceKind sourceKind,
-            UUID sourceQaId) {
+            UUID sourceQaId,
+            // KF-DEMO-PARCEIRO I2: síntese validada e versão da unidade no momento da recuperação
+            // (nulas para documentos e nos construtores de compatibilidade).
+            String shortAnswer,
+            Integer unitVersion) {
+
+        public RetrievedCase(String title, String question, String content, double similarity,
+                SourceKind sourceKind, UUID sourceQaId) {
+            this(title, question, content, similarity, sourceKind, sourceQaId, null, null);
+        }
 
         /** Backward-compatible constructor for existing test callsites — defaults to DOCUMENT. */
         public RetrievedCase(String title, String question, String content, double similarity) {
