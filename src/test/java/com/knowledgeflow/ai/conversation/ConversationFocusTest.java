@@ -70,7 +70,8 @@ class ConversationFocusTest {
         assertThat(ConversationFocus.isCondition("Desde que o pedido seja feito, aplica-se.")).isTrue();
         assertThat(ConversationFocus.isCondition("A opção mantém-se até eventual renúncia.")).isFalse();
         assertThat(ConversationFocus.isCondition("No caso concreto, a verificação não foi feita.")).isFalse();
-        assertThat(ConversationFocus.isCondition("Não se aplica a esta operação.")).isFalse();
+        assertThat(ConversationFocus.isCondition("Não se aplica a esta operação.")).isTrue(); // restrição
+        assertThat(ConversationFocus.isCondition("A opção produz efeitos no ano seguinte.")).isFalse();
     }
 
     static final String C1 = "Nos termos do art. 5.º, n.º 1, do Código X, os registos são conservados por 10 anos, se"
@@ -181,6 +182,78 @@ class ConversationFocusTest {
         Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
         assertThat(f.reply()).doesNotContain(ConversationFocus.ALL_ANSWERED_NOTICE);
         assertThat(ConversationFocus.SYSTEM_PROMPT).contains("que informação falta");
+    }
+
+    @Test
+    void perguntaDoUtilizadorNaoEDeclaracaoDeFacto() {
+        // Revisão da Entrega 4 (MAJOR): uma pergunta sobre a condição não declara um facto sobre ela.
+        List<UserMessage> m = List.of(new UserMessage(1, "Durante quantos anos devo conservar os registos?"),
+                new UserMessage(2, "E se o titular exercer um direito de prazo superior?"));
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"o titular exercer um direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), m).orElseThrow();
+        assertThat(f.conditions().get(1).state()).isEqualTo(ConditionState.POR_ESCLARECER);
+    }
+
+    @Test
+    void umSoTermoComumNaoBastaParaAtribuir() {
+        assertThat(ConversationFocus.bestMatch("um direito qualquer", cond(1), conds())).isFalse();
+        assertThat(ConversationFocus.bestMatch("não exerci nenhum direito superior", cond(1), conds())).isTrue();
+    }
+
+    static List<ConversationFocus.Condition> conds() {
+        return List.of(new ConversationFocus.Condition("C1", new Sentence("U1.D1", C1), UNIT.title()),
+                new ConversationFocus.Condition("C2", new Sentence("U1.D2", C2), UNIT.title()));
+    }
+
+    static ConversationFocus.Condition cond(int i) {
+        return conds().get(i);
+    }
+
+    @Test
+    void falhaDeProtocoloNaoAlteraAMemoria() {
+        java.util.Map<String, ConversationFocus.Remembered> memory = new java.util.HashMap<>();
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[7]}""";
+        assertThat(focus().focus(List.of(UNIT), conversation(), memory)).isEmpty();
+        assertThat(memory).isEmpty();
+    }
+
+    @Test
+    void memoriaSemProvaValidaNaVezSeguinteEDescartada() {
+        java.util.Map<String, ConversationFocus.Remembered> memory = new java.util.HashMap<>();
+        memory.put(C2, new ConversationFocus.Remembered("frase que não existe nas mensagens", 2));
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"POR_ESCLARECER","excerto":""}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation(), memory).orElseThrow();
+        assertThat(f.conditions().get(1).state()).isEqualTo(ConditionState.POR_ESCLARECER);
+        assertThat(memory).isEmpty();
+    }
+
+    @Test
+    void ressalvaSemMarcaAssinaladaPeloModeloNuncaEOmitida() {
+        // Revisão da Entrega 4 (BLOCKER): uma ressalva sem marca reconhecida podia desaparecer da resposta.
+        modelReply = """
+                {"frases":["U1.S1"],"condicoes":[
+                  {"id":"C1","estado":"ALHEIA","excerto":""},{"id":"C2","estado":"ALHEIA","excerto":""}],
+                 "nao_abrange":[],"outras_ressalvas":["U1.D3"]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.reply()).contains("«A conservação faz-se em boa ordem.»");
+        assertThat(ConversationFocus.isCondition("Aplica-se apenas aos sujeitos passivos residentes.")).isTrue();
+        assertThat(ConversationFocus.isCondition("As situações fora do prazo dependem do regime aplicável.")).isTrue();
+        modelReply = """
+                {"frases":[],"condicoes":[{"id":"C1","estado":"ALHEIA","excerto":""},
+                  {"id":"C2","estado":"ALHEIA","excerto":""}],"nao_abrange":[],"outras_ressalvas":["U9.D1"]}""";
+        assertThat(focus().focus(List.of(UNIT), conversation())).isEmpty(); // frase inexistente: fora do protocolo
     }
 
     @Test

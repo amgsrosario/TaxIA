@@ -112,7 +112,12 @@ export function ConversationPage() {
         return (
         <div key={t.number} className="card" style={{ marginBottom: "1rem" }}>
           <p><strong>Vez {t.number}:</strong> {t.message}</p>
-          {t.followUp && <p className="muted">Seguimento — pergunta considerada: «{t.effectiveQuestion}»</p>}
+          {t.followUp && (
+            <p className="muted">
+              Continuação do mesmo caso — pergunta considerada: «{t.effectiveQuestion}». Se for outro caso, use
+              «Nova conversa» ou indique-o («outro caso», «outra pessoa»).
+            </p>
+          )}
           <div className={t.outcome === "ANSWER" ? "banner success" : t.outcome === "FACTS_INSUFFICIENT" ? "banner info" : "banner warning"}>
             <strong>{OUTCOME[t.outcome]}</strong>
             {t.outcome !== "ANSWER" && t.outcome !== "ANSWER_LIMITED" && <><br />{t.reply}</>}
@@ -120,14 +125,12 @@ export function ConversationPage() {
           {answered && t.answer?.focused && (
             <>
               <MarkdownText text={t.reply} className="value doc-answer-body" />
-              {same ? (
-                <details>
-                  <summary>Mantêm-se as limitações e a indicação de parecer da vez {prev!.number}</summary>
-                  <Indications p={p} />
-                </details>
-              ) : (
-                <section><strong>Limitações e parecer</strong><Indications p={p} /></section>
-              )}
+              {/* Limitações e parecer sempre visíveis em cada resposta (C7); se forem as da vez anterior, diz-se. */}
+              <section>
+                <strong>Limitações e parecer</strong>
+                {same && <span className="muted"> (as mesmas da vez {prev!.number})</span>}
+                <Indications p={p} />
+              </section>
               <details>
                 <summary>Texto integral validado, fontes e indicações completas</summary>
                 <DocumentedAnswerPanel projection={p} />

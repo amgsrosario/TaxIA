@@ -278,6 +278,16 @@ class ConversationServiceTest {
     }
 
     @Test
+    void indicacaoExplicitaDeOutroCasoAbreTemaNovoSemFactos() {
+        // Revisão da Entrega 4 (MAJOR): casos independentes sobre a mesma regra partilhavam factos e memória.
+        say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        assertThat(say("Sim").outcome()).isEqualTo(Outcome.ANSWER);
+        Turn n = say("E noutro caso, de outra pessoa, qual é o prazo para a opção pela tributação conjunta?");
+        assertThat(n.followUp()).isFalse();
+        assertThat(n.factsAfter()).isEmpty();
+    }
+
+    @Test
     void uniaoDasRecuperacoesSemRepetirUnidades() {
         UUID a = UUID.randomUUID();
         UUID b = UUID.randomUUID();

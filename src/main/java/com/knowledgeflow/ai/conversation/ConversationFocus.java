@@ -87,8 +87,11 @@ public class ConversationFocus {
             "nao_abrange".
             "nao_abrange": partes da PERGUNTA ACTUAL de que nenhuma frase trata, copiadas literalmente da PERGUNTA
             ACTUAL como excerto contínuo; [] se nada ficar por abranger.
+            "outras_ressalvas": identificadores de frases do DESENVOLVIMENTO que limitam, restringem ou condicionam a
+            aplicação do conhecimento e que não estão na lista de CONDIÇÕES; [] se não houver.
             Responde exclusivamente com UM objecto JSON, sem texto antes ou depois:
-            {"frases":["U1.S1"],"condicoes":[{"id":"C1","estado":"POR_ESCLARECER","excerto":""}],"nao_abrange":[]}
+            {"frases":["U1.S1"],"condicoes":[{"id":"C1","estado":"POR_ESCLARECER","excerto":""}],"nao_abrange":[],
+             "outras_ressalvas":[]}
             """;
 
     static final String ANSWER_HEADING = "**Resposta à sua pergunta, nas palavras do conhecimento validado**";
@@ -103,7 +106,7 @@ public class ConversationFocus {
     static final String MATCHING_NOTICE = "_As frases foram escolhidas automaticamente e a relação entre o que indicou"
             + " e as condições do texto validado não constitui verificação do caso concreto._";
 
-    private static final Set<String> TOP_LEVEL = Set.of("frases", "condicoes", "nao_abrange");
+    private static final Set<String> TOP_LEVEL = Set.of("frases", "condicoes", "nao_abrange", "outras_ressalvas");
     private static final Set<String> CONDITION_FIELDS = Set.of("id", "estado", "excerto");
     private static final int MAX_ANSWER_SENTENCES = 4;
     private static final int MAX_NOT_COVERED = 3;
@@ -118,7 +121,9 @@ public class ConversationFocus {
      */
     private static final Pattern CONDITION_MARK = Pattern.compile(
             "(^|[,;]\\s*|\\s(e|mas)\\s)se\\s|(^|\\s)(sempre que|desde que|salvo|excepto|exceto|sem prejuizo|a menos que"
-                    + "|na condicao de)(\\s|$)");
+                    + "|na condicao de|apenas|exclusivamente|unicamente|com excepcao|com excecao|nos casos em que"
+                    + "|nao se aplica|nao e aplicavel|so (?:quando|se|nos casos|e aplicavel)|dependem? d[aoe]s?"
+                    + "|sujeit[oa]s? a|condicionad[oa]s?)(\\s|$)");
 
     private final AIService ai;
     private final ObjectMapper strict;
@@ -255,8 +260,9 @@ public class ConversationFocus {
         JsonNode frases = root.get("frases");
         JsonNode conds = root.get("condicoes");
         JsonNode notCov = root.get("nao_abrange");
+        JsonNode extra = root.get("outras_ressalvas");
         if (frases == null || !frases.isArray() || conds == null || !conds.isArray() || notCov == null
-                || !notCov.isArray()) {
+                || !notCov.isArray() || (extra != null && !extra.isArray())) {
             return Optional.empty();
         }
         Set<String> chosen = new LinkedHashSet<>();
@@ -301,7 +307,8 @@ public class ConversationFocus {
                 }
                 // Coerência determinística: o que disse tem de ter mais termos em comum com esta condição do que com
                 // qualquer outra (evita atribuir uma resposta à condição errada).
-                if (excerpt != null && !bestMatch(excerpt, cond, conditions)) excerpt = null;
+                if (excerpt != null && (!bestMatch(excerpt, cond, conditions)
+                        || inQuestion(excerpt, messageOf(turn, messages)))) excerpt = null;
                 // Sem excerto verificável, não se afirma que o utilizador respondeu: fica por esclarecer.
                 if (excerpt == null) {
                     state = ConditionState.POR_ESCLARECER;
@@ -311,7 +318,32 @@ public class ConversationFocus {
             assessed.put(cond.id(), new ConditionAssessment(cond, state, excerpt, turn));
         }
         if (!assessed.keySet().equals(byId.keySet())) return Optional.empty();
-        // Memória do tema: guarda as respostas verificadas desta vez e repõe as de vezes anteriores.
+        String current = messages.get(messages.size() - 1).text();
+        List<String> notCovered = new ArrayList<>();
+        for (JsonNode n : notCov) {
+            if (!n.isTextual()) return Optional.empty();
+            String e = GovernedComposer.questionExcerpt(n.asText().strip(), current);
+            if (e != null && !notCovered.contains(e) && notCovered.size() < MAX_NOT_COVERED) notCovered.add(e);
+        }
+        // Ressalvas assinaladas pelo modelo que as marcas não apanharam: só acrescentam frases literais do
+        // desenvolvimento à lista (nunca retiram); são mostradas como ressalvas, sem atribuição ao utilizador.
+        List<Condition> all = new ArrayList<>(conditions);
+        Set<String> conditionSentences = new HashSet<>();
+        conditions.forEach(c -> conditionSentences.add(c.sentence().id()));
+        for (JsonNode x : extra == null ? strict.createArrayNode() : extra) {
+            if (!x.isTextual() || !sentences.containsKey(x.asText())) return Optional.empty();
+            String sid = x.asText();
+            if (!sid.contains(".D") && !sid.contains(".S")) return Optional.empty();
+            if (conditionSentences.add(sid)) {
+                Condition added = new Condition("C" + (all.size() + 1), sentences.get(sid),
+                        titleOf(sid, published));
+                all.add(added);
+                assessed.put(added.id(), new ConditionAssessment(added, ConditionState.ALHEIA, null, null));
+            }
+        }
+
+        // Validação concluída: só agora a memória do tema é lida e actualizada. Uma resposta lembrada é verificada
+        // de novo (excerto ainda literal numa mensagem do tema, mesma prova determinística, não interrogativa).
         for (Map.Entry<String, ConditionAssessment> e : assessed.entrySet()) {
             ConditionAssessment a = e.getValue();
             String key = a.condition().sentence().text();
@@ -319,16 +351,15 @@ public class ConversationFocus {
                 memory.put(key, new Remembered(a.userExcerpt(), a.turn()));
             } else if (memory.containsKey(key)) {
                 Remembered r = memory.get(key);
-                e.setValue(new ConditionAssessment(a.condition(), ConditionState.RESPONDIDA, r.userExcerpt(), r.turn()));
+                String msg = messageOf(r.turn(), messages);
+                if (msg != null && msg.contains(r.userExcerpt()) && bestMatch(r.userExcerpt(), a.condition(), conditions)
+                        && !inQuestion(r.userExcerpt(), msg)) {
+                    e.setValue(new ConditionAssessment(a.condition(), ConditionState.RESPONDIDA, r.userExcerpt(),
+                            r.turn()));
+                } else {
+                    memory.remove(key);
+                }
             }
-        }
-
-        String current = messages.get(messages.size() - 1).text();
-        List<String> notCovered = new ArrayList<>();
-        for (JsonNode n : notCov) {
-            if (!n.isTextual()) return Optional.empty();
-            String e = GovernedComposer.questionExcerpt(n.asText().strip(), current);
-            if (e != null && !notCovered.contains(e) && notCovered.size() < MAX_NOT_COVERED) notCovered.add(e);
         }
         List<ConditionAssessment> list = List.copyOf(assessed.values());
         return Optional.of(new Focused(compose(published, sentences, chosen, list, notCovered),
@@ -430,6 +461,26 @@ public class ConversationFocus {
         return (double) common / Math.min(x.size(), y.size());
     }
 
+    static String messageOf(Integer turn, List<UserMessage> messages) {
+        if (turn == null) return null;
+        return messages.stream().filter(m -> m.turn() == turn).map(UserMessage::text).findFirst().orElse(null);
+    }
+
+    /** O excerto está numa frase interrogativa da mensagem: uma pergunta não é a declaração de um facto. */
+    static boolean inQuestion(String excerpt, String message) {
+        if (message == null) return true;
+        int at = message.indexOf(excerpt);
+        if (at < 0) return true;
+        int end = at + excerpt.length();
+        while (end < message.length() && ".!?".indexOf(message.charAt(end)) < 0) end++;
+        return end < message.length() && message.charAt(end) == '?';
+    }
+
+    private static String titleOf(String sentenceId, List<RetrievedCase> published) {
+        int u = Integer.parseInt(sentenceId.substring(1, sentenceId.indexOf('.'))) - 1;
+        return u >= 0 && u < published.size() ? published.get(u).title() : "";
+    }
+
     /**
      * Termos distintivos de uma condição: os seus, sem os do assunto da unidade (o título) nem os que partilha com
      * as outras condições. «documentos de 2015» não responde a uma ressalva só por esta falar de documentos.
@@ -438,18 +489,22 @@ public class ConversationFocus {
         Set<String> t = new HashSet<>(terms(cond.sentence().text()));
         t.removeAll(terms(cond.unitTitle()));
         for (Condition other : all) {
-            if (other != cond) t.removeAll(terms(other.sentence().text()));
+            if (!other.id().equals(cond.id())) t.removeAll(terms(other.sentence().text()));
         }
         return t;
     }
 
-    /** O excerto partilha termos distintivos com a condição, e mais do que com os de qualquer outra. */
+    /**
+     * O excerto partilha termos distintivos com a condição — pelo menos dois, quando a condição tem dois ou mais — e
+     * mais do que com os de qualquer outra. Uma coincidência de um só termo não basta para atribuir uma resposta.
+     */
     static boolean bestMatch(String excerpt, Condition cond, List<Condition> all) {
         Set<String> e = terms(excerpt);
-        long mine = distinctive(cond, all).stream().filter(e::contains).count();
-        if (mine == 0) return false;
+        Set<String> own = distinctive(cond, all);
+        long mine = own.stream().filter(e::contains).count();
+        if (mine == 0 || (own.size() >= 2 && mine < 2)) return false;
         for (Condition other : all) {
-            if (other == cond) continue;
+            if (other.id().equals(cond.id())) continue;
             long theirs = distinctive(other, all).stream().filter(e::contains).count();
             if (theirs >= mine) return false;
         }

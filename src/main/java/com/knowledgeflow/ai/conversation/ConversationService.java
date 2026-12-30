@@ -319,7 +319,8 @@ public class ConversationService {
     private static final Pattern FOLLOW_UP_START = Pattern.compile("^(e|e se|e no caso|e quanto|e para|e quando|mas|entao)\\b.*");
 
     /**
-     * Continua o tema, salvo mudança explícita. Uma mensagem com começo elíptico curto continua sempre (mesmo que
+     * Continua o tema, salvo mudança explícita: uma indicação de outro caso («outro caso», «outra pessoa», «outra
+     * questão»…) abre sempre tema novo. Uma mensagem com começo elíptico curto continua sempre (mesmo que
      * mude de imposto: «E no caso do IRC?»). Fora disso decide, por esta ordem: (1) se a própria mensagem recupera
      * conhecimento pertinente já encontrado no tema, continua (nomear outro imposto como despesa — «Paguei … o IMI»
      * — não muda o caso); (2) se indica um imposto ou uma operação fiscal próprios diferentes dos da pergunta de
@@ -327,7 +328,15 @@ public class ConversationService {
      * (4) caso contrário continua. O tamanho da mensagem não decide: uma mensagem longa com factos novos
      * («A sociedade não exerceu …») ou uma pergunta sobre o que falta saber continua o caso.
      */
+    /** Indicação explícita de outro caso: abre sempre tema novo, com factos e memória limpos. */
+    private static final Pattern NEW_CASE = Pattern.compile("(^|\\b)(outro caso|noutro caso|num outro caso|caso diferente"
+            + "|outra situacao|situacao diferente|outra questao|outra pergunta|nova pergunta|outro assunto"
+            + "|mudando de assunto|mudar de assunto|outra pessoa|outro contribuinte|outra empresa|outra sociedade)\\b");
+
     private boolean isFollowUp(Conversation c, String norm, String message, FiscalScope messageScope) {
+        if (NEW_CASE.matcher(norm).find()) {
+            return false;
+        }
         int words = norm.isBlank() ? 0 : norm.split("\\s+").length;
         if (words <= 12 && FOLLOW_UP_START.matcher(norm).matches()) {
             return true;
