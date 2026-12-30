@@ -172,6 +172,18 @@ class ConversationFocusTest {
     }
 
     @Test
+    void condicaoJulgadaAlheiaNaoContaComoRespondida() {
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"ALHEIA","excerto":""},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.reply()).doesNotContain(ConversationFocus.ALL_ANSWERED_NOTICE);
+        assertThat(ConversationFocus.SYSTEM_PROMPT).contains("que informação falta");
+    }
+
+    @Test
     void todasAsCondicoesRespondidasAssinalaSemConcluir() {
         modelReply = """
                 {"frases":[],"condicoes":[

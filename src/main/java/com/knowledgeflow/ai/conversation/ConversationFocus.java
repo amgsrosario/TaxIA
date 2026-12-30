@@ -82,6 +82,9 @@ public class ConversationFocus {
             - POR_ESCLARECER: a condição interessa à pergunta e o utilizador ainda nada disse sobre ela;
             - ALHEIA: a condição não interessa ao que se pergunta.
             Nos estados POR_ESCLARECER e ALHEIA, "excerto" é "". Não avalies se a condição se cumpre.
+            Se a PERGUNTA ACTUAL pergunta que informação falta para responder ao caso, é respondida pelas
+            condições: as que o utilizador ainda não respondeu são POR_ESCLARECER e a pergunta não vai para
+            "nao_abrange".
             "nao_abrange": partes da PERGUNTA ACTUAL de que nenhuma frase trata, copiadas literalmente da PERGUNTA
             ACTUAL como excerto contínuo; [] se nada ficar por abranger.
             Responde exclusivamente com UM objecto JSON, sem texto antes ou depois:
@@ -91,8 +94,8 @@ public class ConversationFocus {
     static final String ANSWER_HEADING = "**Resposta à sua pergunta, nas palavras do conhecimento validado**";
     static final String CONDITIONS_HEADING = "**Condições e ressalvas do conhecimento validado**";
     static final String TO_CONFIRM = "_— falta confirmar no seu caso_";
-    static final String ALL_ANSWERED_NOTICE = "_Indicou, para cada condição do texto validado que interessa à pergunta, a"
-            + " situação do seu caso. A conclusão para o caso concreto não é tirada automaticamente._";
+    static final String ALL_ANSWERED_NOTICE = "_Indicou, para cada condição e ressalva deste texto validado, a situação"
+            + " do seu caso. A conclusão para o caso concreto não é tirada automaticamente._";
     static final String OTHER_CONDITIONS_HEADING = "**Outras ressalvas do mesmo texto validado:**";
     static final String NOT_COVERED_HEADING = "**O conhecimento validado não trata de:**";
     static final String NO_ANSWER_SENTENCE = "_Nenhuma frase do conhecimento validado responde directamente a esta"
@@ -381,9 +384,9 @@ public class ConversationFocus {
             parts.add(NOT_COVERED_HEADING + "\n" + String.join("\n", notCovered.stream()
                     .map(n -> "- «" + n + "»").toList()));
         }
-        List<ConditionAssessment> concerned = conditions.stream().filter(c -> c.state() != ConditionState.ALHEIA)
-                .toList();
-        if (!concerned.isEmpty() && concerned.stream().allMatch(c -> c.state() == ConditionState.RESPONDIDA)) {
+        // Só quando todas as condições do texto têm resposta do utilizador (uma condição julgada alheia à pergunta
+        // também não foi respondida): a linha não pode sugerir que nada falta.
+        if (!conditions.isEmpty() && conditions.stream().allMatch(c -> c.state() == ConditionState.RESPONDIDA)) {
             parts.add(ALL_ANSWERED_NOTICE);
         }
         List<String> provenance = published.stream().map(u -> "«" + u.title() + "»"
