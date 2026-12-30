@@ -253,7 +253,7 @@ class ConversationServiceTest {
     @Test
     void mensagensDoTemaSeguemParaARespostaOrientada() {
         List<List<ConversationFocus.UserMessage>> topics = new ArrayList<>();
-        ConversationService.ConversationalPipeline p = (q, cases, topic) -> {
+        ConversationService.ConversationalPipeline p = (q, cases, topic, memory) -> {
             topics.add(topic);
             return new ConversationService.AnswerResult("r", false, null);
         };
@@ -263,6 +263,18 @@ class ConversationServiceTest {
         retrieved = List.of();
         service.turn(ORG, conv, "Quais são as despesas que posso deduzir quando arrendo um imóvel que herdei?", p);
         assertThat(topics.get(2)).extracting(ConversationFocus.UserMessage::turn).containsExactly(3); // tema novo
+    }
+
+    @Test
+    void nomearUmImpostoNumaConversaSemImpostoProprioNaoMudaDeTema() {
+        // Ensaio real de 30/12/2026: «Paguei obras de conservação e o IMI deste ano» abria tema novo.
+        UUID prediais = UUID.randomUUID();
+        rules.put(prediais, new CandidateScope(new FiscalScope(Set.of(), Set.of(), Set.of(), Set.of()), Set.of(),
+                Set.of()));
+        retrieved = List.of(unit(prediais, "Despesas dedutíveis aos rendimentos prediais", 0.88));
+        say("Que despesas posso deduzir às rendas de um apartamento que tenho arrendado?");
+        Turn t = say("Paguei obras de conservação e o IMI deste ano. Posso deduzir as duas?");
+        assertThat(t.followUp()).isTrue();
     }
 
     @Test

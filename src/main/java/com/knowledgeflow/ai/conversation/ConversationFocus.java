@@ -61,6 +61,9 @@ public class ConversationFocus {
 
     public record ConditionAssessment(Condition condition, ConditionState state, String userExcerpt, Integer turn) {}
 
+    /** O que o utilizador já disse sobre uma condição, no tema actual (chave: texto da condição). */
+    public record Remembered(String userExcerpt, int turn) {}
+
     public record Focused(String reply, List<String> answerSentenceIds, List<ConditionAssessment> conditions,
             List<String> notCovered) {}
 
@@ -86,7 +89,9 @@ public class ConversationFocus {
 
     static final String ANSWER_HEADING = "**Resposta à sua pergunta, nas palavras do conhecimento validado**";
     static final String CONDITIONS_HEADING = "**Condições e ressalvas do conhecimento validado**";
-    static final String TO_CONFIRM_HEADING = "**Para aplicar este conhecimento ao seu caso, falta confirmar:**";
+    static final String TO_CONFIRM = "_— falta confirmar no seu caso_";
+    static final String ALL_ANSWERED_NOTICE = "_Indicou, para cada condição do texto validado que interessa à pergunta, a"
+            + " situação do seu caso. A conclusão para o caso concreto não é tirada automaticamente._";
     static final String OTHER_CONDITIONS_HEADING = "**Outras ressalvas do mesmo texto validado:**";
     static final String NOT_COVERED_HEADING = "**O conhecimento validado não trata de:**";
     static final String NO_ANSWER_SENTENCE = "_Nenhuma frase do conhecimento validado responde directamente a esta"
@@ -126,6 +131,15 @@ public class ConversationFocus {
      * @param messages  mensagens do utilizador no tema actual; a última é a pergunta actual
      */
     public Optional<Focused> focus(List<RetrievedCase> published, List<UserMessage> messages) {
+        return focus(published, messages, new java.util.HashMap<>());
+    }
+
+    /**
+     * @param memory o que o utilizador já disse sobre cada condição no tema (lido e actualizado): uma resposta dada
+     *               numa vez anterior não se perde porque o modelo, nesta vez, não a voltou a assinalar
+     */
+    public Optional<Focused> focus(List<RetrievedCase> published, List<UserMessage> messages,
+            Map<String, Remembered> memory) {
         if (published.isEmpty() || messages.isEmpty()) return Optional.empty();
         Map<String, Sentence> sentences = new LinkedHashMap<>();
         List<Condition> conditions = new ArrayList<>();
@@ -151,7 +165,7 @@ public class ConversationFocus {
             return Optional.empty();
         }
         Optional<Focused> f = parse(response == null ? null : response.content(), sentences, conditions, messages,
-                published);
+                published, memory);
         if (f.isEmpty()) log.warn("M1 resposta orientada fora do protocolo: resposta integral mantida");
         return f;
     }
@@ -215,6 +229,11 @@ public class ConversationFocus {
 
     Optional<Focused> parse(String content, Map<String, Sentence> sentences, List<Condition> conditions,
             List<UserMessage> messages, List<RetrievedCase> published) {
+        return parse(content, sentences, conditions, messages, published, new java.util.HashMap<>());
+    }
+
+    Optional<Focused> parse(String content, Map<String, Sentence> sentences, List<Condition> conditions,
+            List<UserMessage> messages, List<RetrievedCase> published, Map<String, Remembered> memory) {
         if (content == null || content.isBlank()) return Optional.empty();
         String text = content.strip();
         Matcher fence = FENCE.matcher(text);
@@ -276,12 +295,29 @@ public class ConversationFocus {
                         turn = messages.get(i).turn();
                     }
                 }
+                // Coerência determinística: o que disse tem de ter mais termos em comum com esta condição do que com
+                // qualquer outra (evita atribuir uma resposta à condição errada).
+                if (excerpt != null && !bestMatch(excerpt, cond, conditions)) excerpt = null;
                 // Sem excerto verificável, não se afirma que o utilizador respondeu: fica por esclarecer.
-                if (excerpt == null) state = ConditionState.POR_ESCLARECER;
+                if (excerpt == null) {
+                    state = ConditionState.POR_ESCLARECER;
+                    turn = null;
+                }
             }
             assessed.put(cond.id(), new ConditionAssessment(cond, state, excerpt, turn));
         }
         if (!assessed.keySet().equals(byId.keySet())) return Optional.empty();
+        // Memória do tema: guarda as respostas verificadas desta vez e repõe as de vezes anteriores.
+        for (Map.Entry<String, ConditionAssessment> e : assessed.entrySet()) {
+            ConditionAssessment a = e.getValue();
+            String key = a.condition().sentence().text();
+            if (a.state() == ConditionState.RESPONDIDA) {
+                memory.put(key, new Remembered(a.userExcerpt(), a.turn()));
+            } else if (memory.containsKey(key)) {
+                Remembered r = memory.get(key);
+                e.setValue(new ConditionAssessment(a.condition(), ConditionState.RESPONDIDA, r.userExcerpt(), r.turn()));
+            }
+        }
 
         String current = messages.get(messages.size() - 1).text();
         List<String> notCovered = new ArrayList<>();
@@ -297,15 +333,34 @@ public class ConversationFocus {
 
     static String compose(List<RetrievedCase> published, Map<String, Sentence> sentences, Set<String> chosen,
             List<ConditionAssessment> conditions, List<String> notCovered) {
-        Set<String> conditionSentences = new HashSet<>();
-        conditions.forEach(c -> conditionSentences.add(c.condition().sentence().id()));
-        List<String> parts = new ArrayList<>();
+        Map<String, ConditionAssessment> bySentence = new LinkedHashMap<>();
+        conditions.forEach(c -> bySentence.put(c.condition().sentence().id(), c));
 
-        // Frases que respondem; as que são condições aparecem uma só vez, na lista de condições, com o seu estado.
-        List<String> answer = chosen.stream().filter(id -> !conditionSentences.contains(id))
-                .map(id -> "> " + sentences.get(id).text()).toList();
+        // Frases da resposta, cada conteúdo uma só vez: uma frase que repete uma condição é substituída pelo texto
+        // completo da condição (que traz a ressalva); uma frase que repete outra já mostrada não se repete.
+        List<String> shown = new ArrayList<>();
+        Set<String> shownConditions = new HashSet<>();
+        List<String> answer = new ArrayList<>();
+        for (String id : chosen) {
+            Sentence s = sentences.get(id);
+            ConditionAssessment cond = bySentence.get(id);
+            if (cond == null) {
+                cond = conditions.stream().filter(c -> containment(s.text(), c.condition().sentence().text()) >= 0.6)
+                        .findFirst().orElse(null);
+            }
+            if (cond != null) {
+                if (!shownConditions.add(cond.condition().id())) continue;
+                answer.add("> " + cond.condition().sentence().text() + status(cond, "\n> "));
+                shown.add(cond.condition().sentence().text());
+                continue;
+            }
+            if (shown.stream().anyMatch(t -> containment(s.text(), t) >= 0.6)) continue;
+            answer.add("> " + s.text());
+            shown.add(s.text());
+        }
+        List<String> parts = new ArrayList<>();
         List<ConditionAssessment> relevant = conditions.stream()
-                .filter(c -> c.state() != ConditionState.ALHEIA || chosen.contains(c.condition().sentence().id()))
+                .filter(c -> c.state() != ConditionState.ALHEIA && !shownConditions.contains(c.condition().id()))
                 .toList();
         if (!answer.isEmpty()) {
             parts.add(ANSWER_HEADING);
@@ -314,26 +369,21 @@ public class ConversationFocus {
             parts.add(NO_ANSWER_SENTENCE);
         }
         if (!relevant.isEmpty()) {
-            List<String> lines = new ArrayList<>();
-            for (ConditionAssessment c : relevant) {
-                String line = "- «" + c.condition().sentence().text() + "»";
-                if (c.state() == ConditionState.RESPONDIDA) {
-                    line += "\n  — sobre isto, indicou: «" + c.userExcerpt() + "» (vez " + c.turn() + ")";
-                }
-                lines.add(line);
-            }
-            parts.add(CONDITIONS_HEADING + "\n" + String.join("\n", lines));
-            List<String> toConfirm = relevant.stream().filter(c -> c.state() == ConditionState.POR_ESCLARECER)
-                    .map(c -> "- «" + c.condition().sentence().text() + "»").toList();
-            if (!toConfirm.isEmpty()) parts.add(TO_CONFIRM_HEADING + "\n" + String.join("\n", toConfirm));
+            parts.add(CONDITIONS_HEADING + "\n" + String.join("\n", relevant.stream()
+                    .map(c -> "- «" + c.condition().sentence().text() + "»" + status(c, "\n  ")).toList()));
         }
         List<String> others = conditions.stream()
-                .filter(c -> c.state() == ConditionState.ALHEIA && !chosen.contains(c.condition().sentence().id()))
+                .filter(c -> c.state() == ConditionState.ALHEIA && !shownConditions.contains(c.condition().id()))
                 .map(c -> "- «" + c.condition().sentence().text() + "»").toList();
         if (!others.isEmpty()) parts.add(OTHER_CONDITIONS_HEADING + "\n" + String.join("\n", others));
         if (!notCovered.isEmpty()) {
             parts.add(NOT_COVERED_HEADING + "\n" + String.join("\n", notCovered.stream()
                     .map(n -> "- «" + n + "»").toList()));
+        }
+        List<ConditionAssessment> concerned = conditions.stream().filter(c -> c.state() != ConditionState.ALHEIA)
+                .toList();
+        if (!concerned.isEmpty() && concerned.stream().allMatch(c -> c.state() == ConditionState.RESPONDIDA)) {
+            parts.add(ALL_ANSWERED_NOTICE);
         }
         List<String> provenance = published.stream().map(u -> "«" + u.title() + "»"
                 + (u.unitVersion() == null ? "" : ", versão " + u.unitVersion())).toList();
@@ -343,4 +393,49 @@ public class ConversationFocus {
         return String.join("\n\n", parts);
     }
 
+    private static String status(ConditionAssessment c, String lead) {
+        return switch (c.state()) {
+            case RESPONDIDA -> lead + "_— sobre isto, indicou: «" + c.userExcerpt() + "» (vez " + c.turn() + ")_";
+            case POR_ESCLARECER -> lead + TO_CONFIRM;
+            case ALHEIA -> "";
+        };
+    }
+
+    private static final Set<String> STOP = Set.of("para", "pelo", "pela", "pelos", "pelas", "como", "com", "sem", "que",
+            "qual", "quais", "esse", "essa", "esses", "essas", "este", "esta", "isso", "isto", "seja", "sejam", "mais",
+            "menos", "sobre", "entre", "todos", "todas", "deve", "devem", "pode", "podem", "caso", "quando", "onde");
+
+    /** Termos significativos (sem acentos, minúsculas, sem palavras curtas nem vazias), reduzidos a 5 letras. */
+    static Set<String> terms(String text) {
+        String n = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT);
+        Set<String> out = new HashSet<>();
+        for (String w : n.split("[^a-z0-9]+")) {
+            if (w.length() < 4 || STOP.contains(w)) continue;
+            out.add(w.length() > 5 ? w.substring(0, 5) : w);
+        }
+        return out;
+    }
+
+    /** Proporção dos termos do texto mais curto que estão no outro. */
+    static double containment(String a, String b) {
+        Set<String> x = terms(a);
+        Set<String> y = terms(b);
+        if (x.isEmpty() || y.isEmpty()) return 0;
+        long common = x.stream().filter(y::contains).count();
+        return (double) common / Math.min(x.size(), y.size());
+    }
+
+    /** O excerto partilha pelo menos um termo com a condição e mais termos com ela do que com qualquer outra. */
+    static boolean bestMatch(String excerpt, Condition cond, List<Condition> all) {
+        Set<String> e = terms(excerpt);
+        long mine = terms(cond.sentence().text()).stream().filter(e::contains).count();
+        if (mine == 0) return false;
+        for (Condition other : all) {
+            if (other == cond) continue;
+            long theirs = terms(other.sentence().text()).stream().filter(e::contains).count();
+            if (theirs >= mine) return false;
+        }
+        return true;
+    }
 }

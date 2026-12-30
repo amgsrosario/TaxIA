@@ -73,6 +73,17 @@ class ConversationFocusTest {
         assertThat(ConversationFocus.isCondition("Não se aplica a esta operação.")).isFalse();
     }
 
+    static final String C1 = "Nos termos do art. 5.º, n.º 1, do Código X, os registos são conservados por 10 anos, se"
+            + " outro prazo não resultar de disposição especial.";
+    static final String C2 = "Sempre que o titular exerça um direito de prazo superior, a obrigação mantém-se até ao"
+            + " termo desse prazo.";
+
+    static int occurrences(String text, String part) {
+        int n = 0;
+        for (int i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) n++;
+        return n;
+    }
+
     @Test
     void respostaOrientadaComFrasesLiteraisCondicoesEOQueFaltaConfirmar() {
         modelReply = """
@@ -81,19 +92,88 @@ class ConversationFocusTest {
                   {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
                  "nao_abrange":[]}""";
         Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        // A frase da síntese repete a condição C1: mostra-se o texto completo da condição, com a ressalva e o estado.
         assertThat(f.reply())
-                .contains(ConversationFocus.ANSWER_HEADING).contains("> " + SUMMARY)
-                .contains(ConversationFocus.CONDITIONS_HEADING)
-                .contains("«Sempre que o titular exerça um direito de prazo superior, a obrigação mantém-se até ao"
-                        + " termo desse prazo.»\n  — sobre isto, indicou: «Não exerci nenhum direito de prazo"
-                        + " superior» (vez 2)")
-                .contains(ConversationFocus.TO_CONFIRM_HEADING + "\n- «Nos termos do art. 5.º")
+                .contains(ConversationFocus.ANSWER_HEADING)
+                .contains("> " + C1 + "\n> " + ConversationFocus.TO_CONFIRM)
+                .doesNotContain(SUMMARY)
+                .contains(ConversationFocus.CONDITIONS_HEADING + "\n- «" + C2 + "»\n  _— sobre isto, indicou: «Não"
+                        + " exerci nenhum direito de prazo superior» (vez 2)_")
                 .contains("versão 7").contains(ConversationFocus.MATCHING_NOTICE)
                 .doesNotContain("A conservação faz-se em boa ordem."); // não pedida: fica no texto integral
+        assertThat(occurrences(f.reply(), C1)).isEqualTo(1);
+        assertThat(occurrences(f.reply(), C2)).isEqualTo(1);
         assertThat(f.conditions()).extracting(c -> c.state())
                 .containsExactly(ConditionState.POR_ESCLARECER, ConditionState.RESPONDIDA);
         // O modelo recebe a conversa e as condições, não redige.
         assertThat(requests.get(0).userMessage()).contains("V2 (PERGUNTA ACTUAL)").contains("C2 (U1.D2)");
+    }
+
+    @Test
+    void respostaAtribuidaACondicaoErradaNaoEAceite() {
+        // Ensaio real de 30/12/2026: o modelo trocou as respostas entre as duas condições.
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"},
+                  {"id":"C2","estado":"POR_ESCLARECER","excerto":""}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.conditions()).allSatisfy(c -> assertThat(c.state()).isEqualTo(ConditionState.POR_ESCLARECER));
+        assertThat(f.reply()).doesNotContain("sobre isto, indicou");
+    }
+
+    @Test
+    void oQueOUtilizadorJaDisseNoTemaNaoSePerdeNaVezSeguinte() {
+        java.util.Map<String, ConversationFocus.Remembered> memory = new java.util.HashMap<>();
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        focus().focus(List.of(UNIT), conversation(), memory).orElseThrow();
+        List<UserMessage> later = new ArrayList<>(conversation());
+        later.add(new UserMessage(3, "E se forem registos de há doze anos?"));
+        modelReply = """
+                {"frases":["U1.D1"],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"POR_ESCLARECER","excerto":""}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), later, memory).orElseThrow();
+        assertThat(f.conditions().get(1).state()).isEqualTo(ConditionState.RESPONDIDA);
+        assertThat(f.conditions().get(1).turn()).isEqualTo(2);
+        assertThat(f.reply()).contains("(vez 2)");
+    }
+
+    @Test
+    void frasesRepetidasMostramSeUmaSoVez() {
+        modelReply = """
+                {"frases":["U1.S1","U1.D1"],"condicoes":[
+                  {"id":"C1","estado":"ALHEIA","excerto":""},{"id":"C2","estado":"ALHEIA","excerto":""}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(occurrences(f.reply(), C1)).isEqualTo(1);
+        assertThat(f.reply()).doesNotContain(SUMMARY).contains(ConversationFocus.OTHER_CONDITIONS_HEADING + "\n- «" + C2);
+    }
+
+    @Test
+    void todasAsCondicoesRespondidasAssinalaSemConcluir() {
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"RESPONDIDA","excerto":"nenhum direito"},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.conditions().get(0).state()).isEqualTo(ConditionState.POR_ESCLARECER); // «nenhum direito» é de C2
+        assertThat(f.reply()).doesNotContain(ConversationFocus.ALL_ANSWERED_NOTICE);
+        List<UserMessage> more = new ArrayList<>(conversation());
+        more.add(new UserMessage(3, "Não há nenhuma disposição especial com outro prazo."));
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"RESPONDIDA","excerto":"Não há nenhuma disposição especial com outro prazo"},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        Focused g = focus().focus(List.of(UNIT), more).orElseThrow();
+        assertThat(g.reply()).contains(ConversationFocus.ALL_ANSWERED_NOTICE).doesNotContain("pode destruir");
     }
 
     @Test

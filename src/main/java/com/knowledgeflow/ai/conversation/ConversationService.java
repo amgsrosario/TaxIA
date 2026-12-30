@@ -88,7 +88,8 @@ public class ConversationService {
      * recuperadas e as mensagens do utilizador no tema actual (a última é a da vez), para a resposta orientada.
      */
     public interface ConversationalPipeline {
-        AnswerResult answer(String effective, List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic);
+        AnswerResult answer(String effective, List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic,
+                Map<String, ConversationFocus.Remembered> topicMemory);
     }
 
     private static final class Conversation {
@@ -106,6 +107,8 @@ public class ConversationService {
         final List<ConversationFocus.UserMessage> topicMessages = new ArrayList<>();
         /** Unidades pertinentes já encontradas no tema actual: a continuidade não depende do tamanho da mensagem. */
         final Set<UUID> topicUnits = new java.util.LinkedHashSet<>();
+        /** O que o utilizador já disse sobre cada condição do texto validado, no tema actual. */
+        final Map<String, ConversationFocus.Remembered> topicMemory = new java.util.HashMap<>();
 
         Conversation(UUID organizationId) {
             this.organizationId = organizationId;
@@ -157,7 +160,7 @@ public class ConversationService {
     }
 
     public Optional<Turn> turn(UUID organizationId, UUID id, String message, AnswerPipeline pipeline) {
-        return turn(organizationId, id, message, (ConversationalPipeline) (e, r, t) -> pipeline.apply(e, r));
+        return turn(organizationId, id, message, (ConversationalPipeline) (e, r, t, m) -> pipeline.apply(e, r));
     }
 
     public Optional<Turn> turn(UUID organizationId, UUID id, String message, ConversationalPipeline pipeline) {
@@ -225,6 +228,7 @@ public class ConversationService {
                 effective = message;
                 c.topicMessages.clear();
                 c.topicUnits.clear();
+                c.topicMemory.clear();
             }
             c.pending = null;
             c.topicMessages.add(new ConversationFocus.UserMessage(number, message));
@@ -262,7 +266,7 @@ public class ConversationService {
 
         boolean anyKept = scope.kept().stream().anyMatch(k -> k.sourceQaId() != null);
         if (anyKept) {
-            AnswerResult a = pipeline.answer(effective, retrieved, topic);
+            AnswerResult a = pipeline.answer(effective, retrieved, topic, c.topicMemory);
             return new Turn(number, now(), message, effective, followUp,
                     a.limit() ? Outcome.ANSWER_LIMITED : Outcome.ANSWER, a.reply(), null,
                     factViews(c), units, a.payload());
@@ -306,7 +310,7 @@ public class ConversationService {
         }
 
         // Sem unidade pertinente aplicável nem facto a esclarecer: o percurso governado devolve a resposta-limite.
-        AnswerResult limit = pipeline.answer(effective, retrieved, topic);
+        AnswerResult limit = pipeline.answer(effective, retrieved, topic, c.topicMemory);
         return new Turn(number, now(), message, effective, followUp, Outcome.KNOWLEDGE_INSUFFICIENT, limit.reply(),
                 null, factViews(c), units, limit.payload());
     }
@@ -316,9 +320,11 @@ public class ConversationService {
 
     /**
      * Continua o tema, salvo mudança explícita. Uma mensagem com começo elíptico curto continua sempre (mesmo que
-     * mude de imposto: «E no caso do IRC?»). Fora disso, abre tema novo só se (a) indicar um imposto ou uma operação
-     * fiscal próprios diferentes dos da pergunta de referência, ou (b) recuperar por si mesma conhecimento validado pertinente e
-     * nenhum dos já encontrados no tema. O tamanho da mensagem não decide: uma mensagem longa com factos novos
+     * mude de imposto: «E no caso do IRC?»). Fora disso decide, por esta ordem: (1) se a própria mensagem recupera
+     * conhecimento pertinente já encontrado no tema, continua (nomear outro imposto como despesa — «Paguei … o IMI»
+     * — não muda o caso); (2) se indica um imposto ou uma operação fiscal próprios diferentes dos da pergunta de
+     * referência, abre tema novo; (3) se recupera só conhecimento pertinente que o tema não tinha, abre tema novo;
+     * (4) caso contrário continua. O tamanho da mensagem não decide: uma mensagem longa com factos novos
      * («A sociedade não exerceu …») ou uma pergunta sobre o que falta saber continua o caso.
      */
     private boolean isFollowUp(Conversation c, String norm, String message, FiscalScope messageScope) {
@@ -326,22 +332,24 @@ public class ConversationService {
         if (words <= 12 && FOLLOW_UP_START.matcher(norm).matches()) {
             return true;
         }
-        FiscalScope anchorScope = classifier.classify(c.anchor);
-        boolean ownDifferentDomain = !messageScope.domains().isEmpty()
-                && messageScope.domains().stream().noneMatch(anchorScope.domains()::contains);
-        boolean ownDifferentOperation = !messageScope.operations().isEmpty()
-                && messageScope.operations().stream().noneMatch(anchorScope.operations()::contains);
-        if (ownDifferentDomain || ownDifferentOperation) {
-            return false;
-        }
         Set<UUID> own = new java.util.HashSet<>();
         for (RetrievedCase r : rag.findSimilar(c.organizationId, message)) {
             if (r.sourceQaId() != null && Double.isFinite(r.similarity()) && r.similarity() >= relevanceFloor) {
                 own.add(r.sourceQaId());
             }
         }
-        boolean newKnowledgeOnly = !own.isEmpty() && own.stream().noneMatch(c.topicUnits::contains);
-        return !newKnowledgeOnly;
+        if (own.stream().anyMatch(c.topicUnits::contains)) {
+            return true;
+        }
+        FiscalScope anchorScope = classifier.classify(c.anchor);
+        boolean ownDifferentDomain = !anchorScope.domains().isEmpty() && !messageScope.domains().isEmpty()
+                && messageScope.domains().stream().noneMatch(anchorScope.domains()::contains);
+        boolean ownDifferentOperation = !messageScope.operations().isEmpty()
+                && messageScope.operations().stream().noneMatch(anchorScope.operations()::contains);
+        if (ownDifferentDomain || ownDifferentOperation) {
+            return false;
+        }
+        return own.isEmpty();
     }
 
     /** União das duas recuperações, sem repetir unidades (fica a maior semelhança), por semelhança decrescente. */

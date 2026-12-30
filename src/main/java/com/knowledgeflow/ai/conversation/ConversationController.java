@@ -82,8 +82,8 @@ public class ConversationController {
     public ConversationService.Turn turn(@PathVariable UUID id, @Valid @RequestBody TurnRequest request) {
         UUID org = auth.getRequiredUser().organizationId();
         return conversations.turn(org, id, request.message(),
-                (ConversationService.ConversationalPipeline) (question, retrieved, topic)
-                        -> answer(org, id, question, retrieved, topic))
+                (ConversationService.ConversationalPipeline) (question, retrieved, topic, memory)
+                        -> answer(org, id, question, retrieved, topic, memory))
                 .orElseThrow(ConversationController::notFound);
     }
 
@@ -93,7 +93,8 @@ public class ConversationController {
      * orientada utilizável, a vez mostra-o como até aqui.
      */
     private ConversationService.AnswerResult answer(UUID org, UUID conversationId, String question,
-            List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic) {
+            List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic,
+            Map<String, ConversationFocus.Remembered> memory) {
         transcript.begin();
         try {
             com.knowledgeflow.ai.transcript.GroundingTrace.fact("conversationId", conversationId.toString());
@@ -113,7 +114,7 @@ public class ConversationController {
                     retrieved.stream().filter(r -> f.sourceQaId() != null && f.sourceQaId().equals(r.sourceQaId()))
                             .findFirst().filter(r -> !published.contains(r)).ifPresent(published::add);
                 }
-                var fo = focus.focus(published, topic);
+                var fo = focus.focus(published, topic, memory);
                 if (fo.isPresent()) {
                     reply = fo.get().reply();
                     focused = true;
