@@ -122,6 +122,19 @@ knowledgeflow:
         max-tokens: ${OPENAI_MAX_TOKENS:1024}
       stub:
         enabled: ${STUB_AI_ENABLED:false}
+    # L6 (KF-DEMO-01): controlo financeiro das chamadas facturáveis. Desligado por omissão; o ambiente experimental liga
+    # enabled e required. Base financeira dedicada (finance/kf-demo-01-finance.sql); palavra-passe só pelo ambiente.
+    # Tem de ficar sob knowledgeflow.ai (prefixo de SpendProperties): até 30/12/2026 estava em knowledgeflow.spend e as
+    # variáveis KF_SPEND_* não tinham efeito (SpendPropertiesBindingTest).
+    spend:
+      enabled: ${KF_SPEND_ENABLED:false}
+      required: ${KF_SPEND_REQUIRED:false}
+      url: ${KF_SPEND_URL:}
+      username: ${KF_SPEND_USERNAME:kf_fin_app}
+      password: ${KF_SPEND_PASSWORD:}
+      database: ${KF_SPEND_DATABASE:kf_demo01_finance}
+      envelope: ${KF_SPEND_ENVELOPE:KF-DEMO-01}
+      cap-usd: ${KF_SPEND_CAP_USD:40.00}
   rag:
     # M0: casos VALIDATED (knowledge_cases) na pesquisa RAG. Na knowledgeflow_pilot ficam sempre excluídos
     # (ValidatedCasesPolicy), seja qual for este valor.

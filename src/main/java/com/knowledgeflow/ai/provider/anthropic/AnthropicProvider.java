@@ -42,8 +42,32 @@ public class AnthropicProvider implements AIProvider {
     private final int maxTokens;
     private final int retryMaxAttempts;
     private final java.time.Duration retryBackoff;
+    /** L6: contador financeiro de cada tentativa; nulo = sem controlo financeiro (comportamento anterior). */
+    private final com.knowledgeflow.ai.spend.funded.SpendMeter spendMeter;
 
     public AnthropicProvider(AIProperties properties, AIHttpProperties httpProperties) {
+        this(properties, httpProperties, null, false);
+    }
+
+    /**
+     * @param spendMeter    controlo financeiro L6 (pode ser nulo)
+     * @param spendRequired {@code knowledgeflow.ai.spend.required}: sem controlo financeiro, o fornecedor não arranca
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public AnthropicProvider(AIProperties properties, AIHttpProperties httpProperties,
+            org.springframework.beans.factory.ObjectProvider<com.knowledgeflow.ai.spend.funded.SpendMeter> spendMeter,
+            com.knowledgeflow.ai.spend.funded.SpendProperties spendProperties) {
+        this(properties, httpProperties, spendMeter.getIfAvailable(),
+                spendProperties != null && spendProperties.required());
+    }
+
+    public AnthropicProvider(AIProperties properties, AIHttpProperties httpProperties,
+            com.knowledgeflow.ai.spend.funded.SpendMeter spendMeter, boolean spendRequired) {
+        if (spendRequired && spendMeter == null) {
+            throw new AIConfigurationException(
+                    "knowledgeflow.ai.spend.required=true mas não há autoridade financeira L6 configurada");
+        }
+        this.spendMeter = spendMeter;
         AIProperties.ProviderConfig config = properties.providers() != null
                 ? properties.providers().get(PROVIDER_ID)
                 : null;
@@ -92,10 +116,34 @@ public class AnthropicProvider implements AIProvider {
                 e -> e instanceof AITimeoutException
                         || e instanceof AIRateLimitException
                         || e instanceof AIUnavailableException,
-                () -> doGenerate(request));
+                () -> meteredAttempt(request));
     }
 
-    private AIResponse doGenerate(AIRequest request) {
+    /** Uma tentativa; com o L6, reservada antes do envio e liquidada depois (cada repetição é uma nova reserva). */
+    private AIResponse meteredAttempt(AIRequest request) {
+        if (spendMeter == null) {
+            return doGenerate(request).response();
+        }
+        return spendMeter.attempt(PROVIDER_ID, model, request, normalizeSystemPrompt(request.systemPrompt()),
+                maxTokens, () -> doGenerate(request));
+    }
+
+    @Override
+    public boolean spendMetered() {
+        return spendMeter != null;
+    }
+
+    @Override
+    public String model() {
+        return model;
+    }
+
+    @Override
+    public int maxOutputTokens() {
+        return maxTokens;
+    }
+
+    private com.knowledgeflow.ai.spend.funded.SpendMeter.Metered doGenerate(AIRequest request) {
         // Domain-neutral: transmit the caller's system prompt when present; inject nothing when
         // absent. The provider carries no domain (fiscal) persona of its own.
         String system = normalizeSystemPrompt(request.systemPrompt());
@@ -144,7 +192,11 @@ public class AnthropicProvider implements AIProvider {
             log.debug("Anthropic response — model: {}, tokens in/out: {}/{}, duration: {}ms",
                     model, inputTokens, outputTokens, duration);
 
-            return new AIResponse(PROVIDER_ID, model, content, inputTokens, outputTokens, duration);
+            AIResponse aiResponse = new AIResponse(PROVIDER_ID, model, content, inputTokens, outputTokens, duration);
+            return new com.knowledgeflow.ai.spend.funded.SpendMeter.Metered(aiResponse,
+                    response.usage() != null ? (long) response.usage().inputTokens() : null,
+                    response.usage() != null ? (long) response.usage().outputTokens() : null,
+                    response.model());
 
         } catch (AIProviderException e) {
             throw e;
@@ -192,6 +244,7 @@ public class AnthropicProvider implements AIProvider {
 
     record MessagesResponse(
             String id,
+            String model,
             List<ContentBlock> content,
             Usage usage
     ) {}
