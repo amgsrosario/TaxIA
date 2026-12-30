@@ -57,7 +57,8 @@ public class ConversationFocus {
 
     public record UserMessage(int turn, String text) {}
 
-    public record Condition(String id, Sentence sentence) {}
+    /** Condição ou ressalva: frase do texto validado, com o título da unidade a que pertence. */
+    public record Condition(String id, Sentence sentence, String unitTitle) {}
 
     public record ConditionAssessment(Condition condition, ConditionState state, String userExcerpt, Integer turn) {}
 
@@ -152,7 +153,7 @@ public class ConversationFocus {
             development.forEach(s -> sentences.put(s.id(), s));
             // Condições: do desenvolvimento (o texto completo); da síntese só quando não há desenvolvimento.
             for (Sentence s : development.isEmpty() ? summary : development) {
-                if (isCondition(s.text())) conditions.add(new Condition("C" + (conditions.size() + 1), s));
+                if (isCondition(s.text())) conditions.add(new Condition("C" + (conditions.size() + 1), s, c.title()));
             }
         }
         if (sentences.isEmpty()) return Optional.empty();
@@ -426,14 +427,27 @@ public class ConversationFocus {
         return (double) common / Math.min(x.size(), y.size());
     }
 
-    /** O excerto partilha pelo menos um termo com a condição e mais termos com ela do que com qualquer outra. */
+    /**
+     * Termos distintivos de uma condição: os seus, sem os do assunto da unidade (o título) nem os que partilha com
+     * as outras condições. «documentos de 2015» não responde a uma ressalva só por esta falar de documentos.
+     */
+    static Set<String> distinctive(Condition cond, List<Condition> all) {
+        Set<String> t = new HashSet<>(terms(cond.sentence().text()));
+        t.removeAll(terms(cond.unitTitle()));
+        for (Condition other : all) {
+            if (other != cond) t.removeAll(terms(other.sentence().text()));
+        }
+        return t;
+    }
+
+    /** O excerto partilha termos distintivos com a condição, e mais do que com os de qualquer outra. */
     static boolean bestMatch(String excerpt, Condition cond, List<Condition> all) {
         Set<String> e = terms(excerpt);
-        long mine = terms(cond.sentence().text()).stream().filter(e::contains).count();
+        long mine = distinctive(cond, all).stream().filter(e::contains).count();
         if (mine == 0) return false;
         for (Condition other : all) {
             if (other == cond) continue;
-            long theirs = terms(other.sentence().text()).stream().filter(e::contains).count();
+            long theirs = distinctive(other, all).stream().filter(e::contains).count();
             if (theirs >= mine) return false;
         }
         return true;

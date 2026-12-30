@@ -156,6 +156,22 @@ class ConversationFocusTest {
     }
 
     @Test
+    void excertoQueSoRepeteOAssuntoDaUnidadeNaoRespondeACondicao() {
+        // Ensaio real de 30/12/2026 (2.º): «documentos de 2015» foi tomado como resposta à ressalva da disposição
+        // especial por partilhar «documentos». Aqui: «registos de 2015» com a unidade sobre registos.
+        List<UserMessage> m = List.of(new UserMessage(1, "Durante quantos anos devo conservar os registos?"),
+                new UserMessage(2, "Então posso destruir os registos de 2015?"));
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"RESPONDIDA","excerto":"registos de 2015"},
+                  {"id":"C2","estado":"POR_ESCLARECER","excerto":""}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), m).orElseThrow();
+        assertThat(f.conditions().get(0).state()).isEqualTo(ConditionState.POR_ESCLARECER);
+        assertThat(f.reply()).doesNotContain(ConversationFocus.ALL_ANSWERED_NOTICE);
+    }
+
+    @Test
     void todasAsCondicoesRespondidasAssinalaSemConcluir() {
         modelReply = """
                 {"frases":[],"condicoes":[
