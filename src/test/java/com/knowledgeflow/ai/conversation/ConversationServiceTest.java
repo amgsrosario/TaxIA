@@ -206,12 +206,73 @@ class ConversationServiceTest {
     @Test
     void perguntaNovaNaoHerdaOsFactosDoCasoAnterior() {
         // Revisão da Entrega 2 (MAJOR): factos de um caso anterior transitavam para uma pergunta independente.
+        // Desde 30/12/2026 «independente» é mudança de imposto, de operação ou de conhecimento, e não o tamanho.
         say("Qual é o prazo para exercer a opção pela tributação conjunta?");
         assertThat(say("Sim").outcome()).isEqualTo(Outcome.ANSWER); // AIMI estabelecido para este caso
-        Turn n = say("Quais são os prazos e as condições para exercer a opção pela tributação conjunta dos dois membros do casal?");
+        retrieved = List.of();
+        Turn n = say("Quais são as despesas que posso deduzir quando arrendo um imóvel que herdei dos meus pais?");
         assertThat(n.followUp()).isFalse();
         assertThat(n.factsAfter()).isEmpty();
-        assertThat(n.outcome()).isEqualTo(Outcome.FACTS_INSUFFICIENT); // AIMI volta a ser perguntado
+    }
+
+    @Test
+    void reformulacaoSobreOMesmoConhecimentoContinuaOCasoComOsFactos() {
+        // Experimentação da Administração de 30/12/2026: perguntas longas sobre o mesmo caso abriam tema novo e
+        // perdiam o contexto.
+        say("Qual é o prazo para exercer a opção pela tributação conjunta?");
+        assertThat(say("Sim").outcome()).isEqualTo(Outcome.ANSWER);
+        Turn n = say("Quais são os prazos e as condições para exercer a opção pela tributação conjunta dos dois membros do casal?");
+        assertThat(n.followUp()).isTrue();
+        assertThat(n.factsAfter()).singleElement()
+                .satisfies(f -> assertThat(f.state()).isEqualTo(FactState.ESTABLISHED));
+        assertThat(n.outcome()).isEqualTo(Outcome.ANSWER);
+    }
+
+    @Test
+    void mensagemLongaComFactosNovosContinuaOTemaERecuperaAAncora() {
+        UUID irc = UUID.randomUUID();
+        rules.put(irc, new CandidateScope(domain(TaxDomain.IRC), Set.of(), Set.of()));
+        String anchor = "Durante quantos anos deve uma sociedade conservar os documentos contabilísticos para efeitos de IRC?";
+        String facts = "A sociedade não exerceu qualquer direito cujo prazo seja superior a dez anos. Isso é suficiente?";
+        when(rag.findSimilar(any(), anyString())).thenAnswer(inv -> {
+            String q = inv.getArgument(1);
+            // Só a pergunta de referência recupera a unidade; a mensagem com factos, sozinha ou junta, não.
+            return q.equals(anchor) ? List.of(unit(irc, "Conservação de documentos (IRC)", 0.88)) : List.of();
+        });
+        Turn first = say(anchor);
+        assertThat(first.outcome()).isEqualTo(Outcome.ANSWER);
+        Turn t = say(facts);
+        assertThat(t.followUp()).isTrue();
+        assertThat(t.effectiveQuestion()).isEqualTo(anchor + " " + facts);
+        assertThat(t.outcome()).isEqualTo(Outcome.ANSWER); // o conhecimento já encontrado não se perde
+        Turn ask = say("Que informações adicionais precisas de conhecer para me poderes dizer se posso destruir esses documentos?");
+        assertThat(ask.followUp()).isTrue();
+        assertThat(ask.outcome()).isEqualTo(Outcome.ANSWER);
+    }
+
+    @Test
+    void mensagensDoTemaSeguemParaARespostaOrientada() {
+        List<List<ConversationFocus.UserMessage>> topics = new ArrayList<>();
+        ConversationService.ConversationalPipeline p = (q, cases, topic) -> {
+            topics.add(topic);
+            return new ConversationService.AnswerResult("r", false, null);
+        };
+        service.turn(ORG, conv, "Qual é o prazo para exercer a opção pela tributação conjunta em AIMI?", p);
+        service.turn(ORG, conv, "E se só fizermos a opção em Junho?", p);
+        assertThat(topics.get(1)).extracting(ConversationFocus.UserMessage::turn).containsExactly(1, 2);
+        retrieved = List.of();
+        service.turn(ORG, conv, "Quais são as despesas que posso deduzir quando arrendo um imóvel que herdei?", p);
+        assertThat(topics.get(2)).extracting(ConversationFocus.UserMessage::turn).containsExactly(3); // tema novo
+    }
+
+    @Test
+    void uniaoDasRecuperacoesSemRepetirUnidades() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        List<RetrievedCase> m = ConversationService.merge(List.of(unit(a, "A", 0.80), unit(b, "B", 0.90)),
+                List.of(unit(a, "A", 0.86)));
+        assertThat(m).extracting(RetrievedCase::sourceQaId).containsExactly(b, a);
+        assertThat(m.get(1).similarity()).isEqualTo(0.86);
     }
 
     @Test

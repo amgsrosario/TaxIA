@@ -1,0 +1,346 @@
+package com.knowledgeflow.ai.conversation;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.knowledgeflow.ai.AIRequest;
+import com.knowledgeflow.ai.AIResponse;
+import com.knowledgeflow.ai.AIService;
+import com.knowledgeflow.ai.grounding.GovernedComposer;
+import com.knowledgeflow.rag.RagSearchService.RetrievedCase;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * M1 — resposta orientada à pergunta, fiel ao conhecimento validado sem o reproduzir por inteiro.
+ * <p>
+ * Depois do percurso governado (que decide que unidades são pertinentes e verifica-as), esta etapa responde à
+ * <b>pergunta efectivamente colocada</b> na vez actual da conversa:
+ * <ul>
+ *   <li>o texto validado é dividido em frases (cada uma é um excerto exacto do texto guardado);</li>
+ *   <li>as <b>condições e ressalvas</b> do texto são identificadas de forma determinística (marcas como «se»,
+ *       «sempre que», «desde que», «salvo», «sem prejuízo»): não são escolhidas pelo modelo, para que nenhuma
+ *       possa ser omitida, e nenhuma é criada — são frases do próprio texto validado;</li>
+ *   <li>o modelo <b>só classifica</b>: que frases respondem ao que se pergunta agora; para cada condição, se o
+ *       utilizador já disse algo sobre ela (com excerto literal das suas mensagens) ou se fica por esclarecer; que
+ *       partes da pergunta o texto não trata (excertos literais da pergunta);</li>
+ *   <li>o KnowledgeFlow <b>compõe</b>: frases literais, condições literais com o que o utilizador disse, nas suas
+ *       palavras, e o que falta confirmar. Não há conclusão própria nem condição nova.</li>
+ * </ul>
+ * Qualquer falha (modelo indisponível, resposta fora do protocolo, nenhuma frase utilizável) devolve vazio: a vez
+ * mantém a resposta integral do percurso governado.
+ */
+@Component
+public class ConversationFocus {
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationFocus.class);
+
+    public enum ConditionState { RESPONDIDA, POR_ESCLARECER, ALHEIA }
+
+    /** Frase do texto validado: excerto exacto [start, end) do campo. */
+    public record Sentence(String id, String text) {}
+
+    public record UserMessage(int turn, String text) {}
+
+    public record Condition(String id, Sentence sentence) {}
+
+    public record ConditionAssessment(Condition condition, ConditionState state, String userExcerpt, Integer turn) {}
+
+    public record Focused(String reply, List<String> answerSentenceIds, List<ConditionAssessment> conditions,
+            List<String> notCovered) {}
+
+    static final String SYSTEM_PROMPT = """
+            Tarefa de CLASSIFICAÇÃO. Não redijas nenhuma resposta ao utilizador.
+            Recebes MENSAGENS de um utilizador numa conversa (V1, V2, …; a última é a PERGUNTA ACTUAL), FRASES de
+            conhecimento validado (U1.S1 = síntese, U1.D1 = desenvolvimento, …) e CONDIÇÕES (C1, C2, …), que são
+            frases desse texto com condições ou ressalvas. Usa apenas o texto fornecido; não uses conhecimento próprio.
+            "frases": os identificadores das frases que respondem ao que a PERGUNTA ACTUAL pede, tendo em conta as
+            mensagens anteriores; no máximo 4; não repitas frases com o mesmo conteúdo (por exemplo, a mesma regra na
+            síntese e no desenvolvimento); [] se nenhuma responder.
+            "condicoes": cada condição C1…Cn exactamente uma vez, com "estado":
+            - RESPONDIDA: o utilizador disse, nalguma mensagem, algo sobre essa condição; "excerto" é esse trecho,
+              copiado literalmente de uma mensagem (excerto contínuo, sem mudar palavras);
+            - POR_ESCLARECER: a condição interessa à pergunta e o utilizador ainda nada disse sobre ela;
+            - ALHEIA: a condição não interessa ao que se pergunta.
+            Nos estados POR_ESCLARECER e ALHEIA, "excerto" é "". Não avalies se a condição se cumpre.
+            "nao_abrange": partes da PERGUNTA ACTUAL de que nenhuma frase trata, copiadas literalmente da PERGUNTA
+            ACTUAL como excerto contínuo; [] se nada ficar por abranger.
+            Responde exclusivamente com UM objecto JSON, sem texto antes ou depois:
+            {"frases":["U1.S1"],"condicoes":[{"id":"C1","estado":"POR_ESCLARECER","excerto":""}],"nao_abrange":[]}
+            """;
+
+    static final String ANSWER_HEADING = "**Resposta à sua pergunta, nas palavras do conhecimento validado**";
+    static final String CONDITIONS_HEADING = "**Condições e ressalvas do conhecimento validado**";
+    static final String TO_CONFIRM_HEADING = "**Para aplicar este conhecimento ao seu caso, falta confirmar:**";
+    static final String OTHER_CONDITIONS_HEADING = "**Outras ressalvas do mesmo texto validado:**";
+    static final String NOT_COVERED_HEADING = "**O conhecimento validado não trata de:**";
+    static final String NO_ANSWER_SENTENCE = "_Nenhuma frase do conhecimento validado responde directamente a esta"
+            + " pergunta._";
+    static final String MATCHING_NOTICE = "_As frases foram escolhidas automaticamente e a relação entre o que indicou"
+            + " e as condições do texto validado não constitui verificação do caso concreto._";
+
+    private static final Set<String> TOP_LEVEL = Set.of("frases", "condicoes", "nao_abrange");
+    private static final Set<String> CONDITION_FIELDS = Set.of("id", "estado", "excerto");
+    private static final int MAX_ANSWER_SENTENCES = 4;
+    private static final int MAX_NOT_COVERED = 3;
+    private static final Pattern FENCE = Pattern.compile("^```(?:json)?\\s*\\n(.*)\\n```$", Pattern.DOTALL);
+    /** Fim de frase: pontuação final seguida de espaço e de maiúscula, aspas ou parêntese. */
+    private static final Pattern SENTENCE_END = Pattern.compile("[.!?](?=\\s+[\\p{Lu}«(\"])");
+    private static final Set<String> ABBREVIATIONS = Set.of("art", "arts", "n", "al", "als", "cfr", "ss", "p", "pp",
+            "ex", "sr", "sra", "dr", "dra", "etc", "proc", "dl", "num", "v");
+    /**
+     * Marcas de condição ou ressalva (minúsculas, sem acentos, hífenes mantidos: «mantém-se» não é «se»). O «se»
+     * condicional só conta no início da frase ou depois de vírgula, ponto e vírgula ou «e»/«mas» («, se outro prazo»).
+     */
+    private static final Pattern CONDITION_MARK = Pattern.compile(
+            "(^|[,;]\\s*|\\s(e|mas)\\s)se\\s|(^|\\s)(sempre que|desde que|salvo|excepto|exceto|sem prejuizo|a menos que"
+                    + "|na condicao de)(\\s|$)");
+
+    private final AIService ai;
+    private final ObjectMapper strict;
+
+    public ConversationFocus(AIService ai, ObjectMapper objectMapper) {
+        this.ai = ai;
+        this.strict = objectMapper.copy()
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    }
+
+    /**
+     * @param published unidades publicadas pelo percurso governado (pertinentes e verificadas), pela ordem dele
+     * @param messages  mensagens do utilizador no tema actual; a última é a pergunta actual
+     */
+    public Optional<Focused> focus(List<RetrievedCase> published, List<UserMessage> messages) {
+        if (published.isEmpty() || messages.isEmpty()) return Optional.empty();
+        Map<String, Sentence> sentences = new LinkedHashMap<>();
+        List<Condition> conditions = new ArrayList<>();
+        for (int u = 0; u < published.size(); u++) {
+            RetrievedCase c = published.get(u);
+            String unit = "U" + (u + 1);
+            List<Sentence> summary = split(unit + ".S", c.shortAnswer());
+            List<Sentence> development = split(unit + ".D", c.content());
+            summary.forEach(s -> sentences.put(s.id(), s));
+            development.forEach(s -> sentences.put(s.id(), s));
+            // Condições: do desenvolvimento (o texto completo); da síntese só quando não há desenvolvimento.
+            for (Sentence s : development.isEmpty() ? summary : development) {
+                if (isCondition(s.text())) conditions.add(new Condition("C" + (conditions.size() + 1), s));
+            }
+        }
+        if (sentences.isEmpty()) return Optional.empty();
+        String prompt = userPrompt(published, sentences, conditions, messages);
+        AIResponse response;
+        try {
+            response = ai.complete(new AIRequest(SYSTEM_PROMPT, prompt));
+        } catch (RuntimeException e) {
+            log.warn("M1 resposta orientada indisponível: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+        Optional<Focused> f = parse(response == null ? null : response.content(), sentences, conditions, messages,
+                published);
+        if (f.isEmpty()) log.warn("M1 resposta orientada fora do protocolo: resposta integral mantida");
+        return f;
+    }
+
+    static boolean isCondition(String sentence) {
+        String n = Normalizer.normalize(sentence == null ? "" : sentence, Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9,;\\- ]", " ").replaceAll("\\s+", " ").trim();
+        return CONDITION_MARK.matcher(n).find();
+    }
+
+    /** Divide um campo em frases; cada frase é um excerto exacto do texto (sem espaços nas pontas). */
+    static List<Sentence> split(String prefix, String text) {
+        List<Sentence> out = new ArrayList<>();
+        if (text == null || text.isBlank()) return out;
+        for (String paragraph : text.split("\\n\\s*\\n|\\n")) {
+            int start = 0;
+            Matcher m = SENTENCE_END.matcher(paragraph);
+            while (m.find()) {
+                int end = m.end();
+                if (abbreviationBefore(paragraph, m.start())) continue;
+                add(out, prefix, paragraph.substring(start, end));
+                start = end;
+            }
+            add(out, prefix, paragraph.substring(start));
+        }
+        return out;
+    }
+
+    private static void add(List<Sentence> out, String prefix, String raw) {
+        String s = raw.strip();
+        if (!s.isEmpty()) out.add(new Sentence(prefix + (out.size() + 1), s));
+    }
+
+    private static boolean abbreviationBefore(String text, int dot) {
+        int i = dot;
+        while (i > 0 && Character.isLetter(text.charAt(i - 1))) i--;
+        String word = text.substring(i, dot).toLowerCase(Locale.ROOT);
+        return ABBREVIATIONS.contains(word) || (word.length() == 1 && Character.isUpperCase(text.charAt(i)));
+    }
+
+    static String userPrompt(List<RetrievedCase> published, Map<String, Sentence> sentences, List<Condition> conditions,
+            List<UserMessage> messages) {
+        StringBuilder sb = new StringBuilder("MENSAGENS DO UTILIZADOR:\n");
+        for (int i = 0; i < messages.size(); i++) {
+            boolean last = i == messages.size() - 1;
+            sb.append('V').append(i + 1).append(last ? " (PERGUNTA ACTUAL): " : ": ")
+                    .append(messages.get(i).text()).append('\n');
+        }
+        for (int u = 0; u < published.size(); u++) {
+            String unit = "U" + (u + 1);
+            sb.append("\nUNIDADE ").append(unit).append(" — ").append(published.get(u).title()).append('\n');
+            sentences.values().stream().filter(s -> s.id().startsWith(unit + "."))
+                    .forEach(s -> sb.append(s.id()).append(": ").append(s.text()).append('\n'));
+        }
+        sb.append("\nCONDIÇÕES:\n");
+        if (conditions.isEmpty()) sb.append("(nenhuma)\n");
+        conditions.forEach(c -> sb.append(c.id()).append(" (").append(c.sentence().id()).append("): ")
+                .append(c.sentence().text()).append('\n'));
+        return sb.toString();
+    }
+
+    Optional<Focused> parse(String content, Map<String, Sentence> sentences, List<Condition> conditions,
+            List<UserMessage> messages, List<RetrievedCase> published) {
+        if (content == null || content.isBlank()) return Optional.empty();
+        String text = content.strip();
+        Matcher fence = FENCE.matcher(text);
+        if (fence.matches()) text = fence.group(1).strip();
+        JsonNode root;
+        try {
+            root = strict.readTree(text);
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+        if (root == null || !root.isObject()) return Optional.empty();
+        for (Iterator<String> it = root.fieldNames(); it.hasNext(); ) {
+            if (!TOP_LEVEL.contains(it.next())) return Optional.empty();
+        }
+        JsonNode frases = root.get("frases");
+        JsonNode conds = root.get("condicoes");
+        JsonNode notCov = root.get("nao_abrange");
+        if (frases == null || !frases.isArray() || conds == null || !conds.isArray() || notCov == null
+                || !notCov.isArray()) {
+            return Optional.empty();
+        }
+        Set<String> chosen = new LinkedHashSet<>();
+        for (JsonNode f : frases) {
+            if (!f.isTextual() || !sentences.containsKey(f.asText())) return Optional.empty();
+            chosen.add(f.asText());
+        }
+        if (chosen.size() > MAX_ANSWER_SENTENCES) return Optional.empty();
+
+        Map<String, Condition> byId = new LinkedHashMap<>();
+        conditions.forEach(c -> byId.put(c.id(), c));
+        Map<String, ConditionAssessment> assessed = new LinkedHashMap<>();
+        for (JsonNode c : conds) {
+            if (!c.isObject()) return Optional.empty();
+            for (Iterator<String> it = c.fieldNames(); it.hasNext(); ) {
+                if (!CONDITION_FIELDS.contains(it.next())) return Optional.empty();
+            }
+            JsonNode id = c.get("id");
+            JsonNode st = c.get("estado");
+            JsonNode ex = c.get("excerto");
+            if (id == null || !id.isTextual() || st == null || !st.isTextual() || ex == null || !ex.isTextual()) {
+                return Optional.empty();
+            }
+            Condition cond = byId.get(id.asText());
+            if (cond == null || assessed.containsKey(cond.id())) return Optional.empty();
+            ConditionState state;
+            try {
+                state = ConditionState.valueOf(st.asText());
+            } catch (IllegalArgumentException e) {
+                return Optional.empty();
+            }
+            String excerpt = null;
+            Integer turn = null;
+            if (state == ConditionState.RESPONDIDA) {
+                // O que o utilizador disse só é mostrado nas suas próprias palavras: excerto literal de uma mensagem.
+                for (int i = messages.size() - 1; i >= 0 && excerpt == null; i--) {
+                    String e = GovernedComposer.questionExcerpt(ex.asText().strip(), messages.get(i).text());
+                    if (e != null) {
+                        excerpt = e;
+                        turn = messages.get(i).turn();
+                    }
+                }
+                // Sem excerto verificável, não se afirma que o utilizador respondeu: fica por esclarecer.
+                if (excerpt == null) state = ConditionState.POR_ESCLARECER;
+            }
+            assessed.put(cond.id(), new ConditionAssessment(cond, state, excerpt, turn));
+        }
+        if (!assessed.keySet().equals(byId.keySet())) return Optional.empty();
+
+        String current = messages.get(messages.size() - 1).text();
+        List<String> notCovered = new ArrayList<>();
+        for (JsonNode n : notCov) {
+            if (!n.isTextual()) return Optional.empty();
+            String e = GovernedComposer.questionExcerpt(n.asText().strip(), current);
+            if (e != null && !notCovered.contains(e) && notCovered.size() < MAX_NOT_COVERED) notCovered.add(e);
+        }
+        List<ConditionAssessment> list = List.copyOf(assessed.values());
+        return Optional.of(new Focused(compose(published, sentences, chosen, list, notCovered),
+                List.copyOf(chosen), list, List.copyOf(notCovered)));
+    }
+
+    static String compose(List<RetrievedCase> published, Map<String, Sentence> sentences, Set<String> chosen,
+            List<ConditionAssessment> conditions, List<String> notCovered) {
+        Set<String> conditionSentences = new HashSet<>();
+        conditions.forEach(c -> conditionSentences.add(c.condition().sentence().id()));
+        List<String> parts = new ArrayList<>();
+
+        // Frases que respondem; as que são condições aparecem uma só vez, na lista de condições, com o seu estado.
+        List<String> answer = chosen.stream().filter(id -> !conditionSentences.contains(id))
+                .map(id -> "> " + sentences.get(id).text()).toList();
+        List<ConditionAssessment> relevant = conditions.stream()
+                .filter(c -> c.state() != ConditionState.ALHEIA || chosen.contains(c.condition().sentence().id()))
+                .toList();
+        if (!answer.isEmpty()) {
+            parts.add(ANSWER_HEADING);
+            parts.add(String.join("\n>\n", answer));
+        } else if (relevant.isEmpty()) {
+            parts.add(NO_ANSWER_SENTENCE);
+        }
+        if (!relevant.isEmpty()) {
+            List<String> lines = new ArrayList<>();
+            for (ConditionAssessment c : relevant) {
+                String line = "- «" + c.condition().sentence().text() + "»";
+                if (c.state() == ConditionState.RESPONDIDA) {
+                    line += "\n  — sobre isto, indicou: «" + c.userExcerpt() + "» (vez " + c.turn() + ")";
+                }
+                lines.add(line);
+            }
+            parts.add(CONDITIONS_HEADING + "\n" + String.join("\n", lines));
+            List<String> toConfirm = relevant.stream().filter(c -> c.state() == ConditionState.POR_ESCLARECER)
+                    .map(c -> "- «" + c.condition().sentence().text() + "»").toList();
+            if (!toConfirm.isEmpty()) parts.add(TO_CONFIRM_HEADING + "\n" + String.join("\n", toConfirm));
+        }
+        List<String> others = conditions.stream()
+                .filter(c -> c.state() == ConditionState.ALHEIA && !chosen.contains(c.condition().sentence().id()))
+                .map(c -> "- «" + c.condition().sentence().text() + "»").toList();
+        if (!others.isEmpty()) parts.add(OTHER_CONDITIONS_HEADING + "\n" + String.join("\n", others));
+        if (!notCovered.isEmpty()) {
+            parts.add(NOT_COVERED_HEADING + "\n" + String.join("\n", notCovered.stream()
+                    .map(n -> "- «" + n + "»").toList()));
+        }
+        List<String> provenance = published.stream().map(u -> "«" + u.title() + "»"
+                + (u.unitVersion() == null ? "" : ", versão " + u.unitVersion())).toList();
+        parts.add("_Excertos literais de " + String.join("; ", provenance)
+                + ". O texto integral validado acompanha esta resposta._");
+        parts.add(MATCHING_NOTICE);
+        return String.join("\n\n", parts);
+    }
+
+}

@@ -48,11 +48,12 @@ public class ConversationController {
     private final CuratedSourceResolver sources;
     private final FoundationGovernanceResolver governance;
     private final DemoTranscriptRecorder transcript;
+    private final ConversationFocus focus;
 
     public ConversationController(ConversationService conversations, GroundingService grounding,
             AuthenticatedUserContext auth, DocumentedTaxiaAnswerMapper mapper, AnswerProjectionService projection,
             VisibilityLevelResolver visibility, CuratedSourceResolver sources, FoundationGovernanceResolver governance,
-            DemoTranscriptRecorder transcript) {
+            DemoTranscriptRecorder transcript, ConversationFocus focus) {
         this.conversations = conversations;
         this.grounding = grounding;
         this.auth = auth;
@@ -62,6 +63,7 @@ public class ConversationController {
         this.sources = sources;
         this.governance = governance;
         this.transcript = transcript;
+        this.focus = focus;
     }
 
     public record TurnRequest(@NotBlank @Size(max = 4000) String message) {}
@@ -79,23 +81,53 @@ public class ConversationController {
     @PostMapping("/{id}/turns")
     public ConversationService.Turn turn(@PathVariable UUID id, @Valid @RequestBody TurnRequest request) {
         UUID org = auth.getRequiredUser().organizationId();
-        return conversations.turn(org, id, request.message(), (question, retrieved) -> answer(org, question, retrieved))
+        return conversations.turn(org, id, request.message(),
+                (ConversationService.ConversationalPipeline) (question, retrieved, topic)
+                        -> answer(org, id, question, retrieved, topic))
                 .orElseThrow(ConversationController::notFound);
     }
 
-    private ConversationService.AnswerResult answer(UUID org, String question, List<RetrievedCase> retrieved) {
+    /**
+     * Percurso governado (selecção, verificação, projecção) e, quando há unidades publicadas, a resposta orientada à
+     * pergunta da vez ({@link ConversationFocus}). O texto integral validado segue sempre no payload; sem resposta
+     * orientada utilizável, a vez mostra-o como até aqui.
+     */
+    private ConversationService.AnswerResult answer(UUID org, UUID conversationId, String question,
+            List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic) {
         transcript.begin();
         try {
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("conversationId", conversationId.toString());
+            com.knowledgeflow.ai.transcript.GroundingTrace.fact("conversationTopic", topic);
             GroundedAIResponse g = grounding.process(question, null, retrieved);
             FoundationGovernance gov = governance.resolve(org, g.foundations());
             DocumentedTaxiaAnswer doc = mapper.fromGroundedResponse(question, g, sources.resolve(g.sources()), gov);
             AnswerProjection p = projection.project(doc, visibility.resolveForDemo());
-            transcript.record("/conversations", question, g, p, null);
             boolean limit = g.responseRejected() || g.supportStatus() == null
                     || g.supportStatus() == com.knowledgeflow.ai.grounding.AnswerSupportStatus.INSUFFICIENT_CONTEXT
                     || g.supportStatus() == com.knowledgeflow.ai.grounding.AnswerSupportStatus.REJECTED_UNSUPPORTED;
-            return new ConversationService.AnswerResult(p.visibleAnswer(), limit,
-                    Map.of("projectedAnswer", p, "providerCalled", g.providerCalled()));
+            String reply = p.visibleAnswer();
+            boolean focused = false;
+            if (!limit && g.foundations() != null && !g.foundations().isEmpty()) {
+                List<RetrievedCase> published = new java.util.ArrayList<>();
+                for (var f : g.foundations()) {
+                    retrieved.stream().filter(r -> f.sourceQaId() != null && f.sourceQaId().equals(r.sourceQaId()))
+                            .findFirst().filter(r -> !published.contains(r)).ifPresent(published::add);
+                }
+                var fo = focus.focus(published, topic);
+                if (fo.isPresent()) {
+                    reply = fo.get().reply();
+                    focused = true;
+                    com.knowledgeflow.ai.transcript.GroundingTrace.fact("focus", Map.of(
+                            "answerSentences", fo.get().answerSentenceIds(),
+                            "conditions", fo.get().conditions().stream().map(c -> Map.of(
+                                    "sentence", c.condition().sentence().text(), "state", c.state().name(),
+                                    "userExcerpt", c.userExcerpt() == null ? "" : c.userExcerpt())).toList(),
+                            "notCovered", fo.get().notCovered()));
+                }
+            }
+            transcript.record("/conversations", question, g, p, focused ? reply : null);
+            return new ConversationService.AnswerResult(reply, limit,
+                    Map.of("projectedAnswer", p, "providerCalled", g.providerCalled(), "focused", focused));
         } catch (RuntimeException e) {
             transcript.recordFailure("/conversations", question, e);
             throw e;

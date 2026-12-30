@@ -201,7 +201,7 @@ public class GovernedComposer {
      * escrito na pergunta, e nunca o texto do modelo: assim não pode introduzir interpretação, conclusão
      * nem inversão de sentido. Devolve {@code null} se a indicação não for um excerto.
      */
-    static String questionExcerpt(String item, String question) {
+    public static String questionExcerpt(String item, String question) {
         if (item == null || question == null || item.length() > MAX_NOT_COVERED_LENGTH) return null;
         List<String> itemWords = new ArrayList<>();
         for (java.util.regex.Matcher m = WORD.matcher(item); m.find(); ) itemWords.add(normalize(m.group()));

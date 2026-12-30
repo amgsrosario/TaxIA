@@ -1,0 +1,137 @@
+package com.knowledgeflow.ai.conversation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.knowledgeflow.ai.AIRequest;
+import com.knowledgeflow.ai.AIResponse;
+import com.knowledgeflow.ai.conversation.ConversationFocus.ConditionState;
+import com.knowledgeflow.ai.conversation.ConversationFocus.Focused;
+import com.knowledgeflow.ai.conversation.ConversationFocus.Sentence;
+import com.knowledgeflow.ai.conversation.ConversationFocus.UserMessage;
+import com.knowledgeflow.rag.RagSearchService.RetrievedCase;
+import com.knowledgeflow.rag.RagSearchService.SourceKind;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+/**
+ * M1 — resposta orientada à pergunta. Texto validado fictício (estrutura de uma unidade real: artigos, números,
+ * condições); o modelo é substituído por respostas fixas. Nenhuma chamada a modelos.
+ */
+class ConversationFocusTest {
+
+    static final String SUMMARY = "Os registos devem ser conservados durante 10 anos (art. 5.º, n.º 1, do Código X).";
+    static final String DEVELOPMENT = "Nos termos do art. 5.º, n.º 1, do Código X, os registos são conservados por 10"
+            + " anos, se outro prazo não resultar de disposição especial. Sempre que o titular exerça um direito de"
+            + " prazo superior, a obrigação mantém-se até ao termo desse prazo.\n\nA conservação faz-se em boa ordem.";
+
+    static final RetrievedCase UNIT = new RetrievedCase("Prazo de conservação dos registos",
+            "Prazo de conservação dos registos", DEVELOPMENT, 0.9, SourceKind.KNOWLEDGE_QA, UUID.randomUUID(),
+            SUMMARY, 7);
+
+    final List<AIRequest> requests = new ArrayList<>();
+    String modelReply;
+
+    ConversationFocus focus() {
+        return new ConversationFocus(req -> {
+            requests.add(req);
+            if (modelReply == null) throw new IllegalStateException("indisponível");
+            return new AIResponse("teste", "teste", modelReply, 10, 10, 1);
+        }, new ObjectMapper());
+    }
+
+    static List<UserMessage> conversation() {
+        return List.of(new UserMessage(1, "Durante quantos anos devo conservar os registos?"),
+                new UserMessage(2, "Não exerci nenhum direito de prazo superior. Posso destruí-los?"));
+    }
+
+    @Test
+    void frasesSaoExcertosExactosESemCortesEmAbreviaturas() {
+        List<Sentence> s = ConversationFocus.split("U1.D", DEVELOPMENT);
+        assertThat(s).extracting(Sentence::text).containsExactly(
+                "Nos termos do art. 5.º, n.º 1, do Código X, os registos são conservados por 10 anos, se outro prazo"
+                        + " não resultar de disposição especial.",
+                "Sempre que o titular exerça um direito de prazo superior, a obrigação mantém-se até ao termo desse"
+                        + " prazo.",
+                "A conservação faz-se em boa ordem.");
+        s.forEach(x -> assertThat(DEVELOPMENT).contains(x.text()));
+        assertThat(ConversationFocus.split("U1.S", SUMMARY)).singleElement()
+                .satisfies(x -> assertThat(x.text()).isEqualTo(SUMMARY));
+    }
+
+    @Test
+    void condicoesIdentificadasDeterministicamente() {
+        assertThat(ConversationFocus.isCondition("Se exercer um direito de prazo superior, mantém-se.")).isTrue();
+        assertThat(ConversationFocus.isCondition("São 10 anos, se outro prazo não resultar de lei.")).isTrue();
+        assertThat(ConversationFocus.isCondition("A opção mantém-se, sem prejuízo de regularização.")).isTrue();
+        assertThat(ConversationFocus.isCondition("Desde que o pedido seja feito, aplica-se.")).isTrue();
+        assertThat(ConversationFocus.isCondition("A opção mantém-se até eventual renúncia.")).isFalse();
+        assertThat(ConversationFocus.isCondition("No caso concreto, a verificação não foi feita.")).isFalse();
+        assertThat(ConversationFocus.isCondition("Não se aplica a esta operação.")).isFalse();
+    }
+
+    @Test
+    void respostaOrientadaComFrasesLiteraisCondicoesEOQueFaltaConfirmar() {
+        modelReply = """
+                {"frases":["U1.S1"],"condicoes":[
+                  {"id":"C1","estado":"POR_ESCLARECER","excerto":""},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"Não exerci nenhum direito de prazo superior"}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.reply())
+                .contains(ConversationFocus.ANSWER_HEADING).contains("> " + SUMMARY)
+                .contains(ConversationFocus.CONDITIONS_HEADING)
+                .contains("«Sempre que o titular exerça um direito de prazo superior, a obrigação mantém-se até ao"
+                        + " termo desse prazo.»\n  — sobre isto, indicou: «Não exerci nenhum direito de prazo"
+                        + " superior» (vez 2)")
+                .contains(ConversationFocus.TO_CONFIRM_HEADING + "\n- «Nos termos do art. 5.º")
+                .contains("versão 7").contains(ConversationFocus.MATCHING_NOTICE)
+                .doesNotContain("A conservação faz-se em boa ordem."); // não pedida: fica no texto integral
+        assertThat(f.conditions()).extracting(c -> c.state())
+                .containsExactly(ConditionState.POR_ESCLARECER, ConditionState.RESPONDIDA);
+        // O modelo recebe a conversa e as condições, não redige.
+        assertThat(requests.get(0).userMessage()).contains("V2 (PERGUNTA ACTUAL)").contains("C2 (U1.D2)");
+    }
+
+    @Test
+    void oQueOUtilizadorDisseSoComExcertoLiteralSenaoFicaPorEsclarecer() {
+        modelReply = """
+                {"frases":[],"condicoes":[
+                  {"id":"C1","estado":"RESPONDIDA","excerto":"não há disposição especial"},
+                  {"id":"C2","estado":"RESPONDIDA","excerto":"o titular não exerceu direitos"}],
+                 "nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.conditions()).allSatisfy(c -> assertThat(c.state()).isEqualTo(ConditionState.POR_ESCLARECER));
+        assertThat(f.reply()).doesNotContain("sobre isto, indicou");
+    }
+
+    @Test
+    void parteNaoTratadaSoComoExcertoDaPerguntaActual() {
+        modelReply = """
+                {"frases":["U1.S1"],"condicoes":[
+                  {"id":"C1","estado":"ALHEIA","excerto":""},{"id":"C2","estado":"ALHEIA","excerto":""}],
+                 "nao_abrange":["Posso destruí-los","pode destruir tudo"]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        assertThat(f.notCovered()).containsExactly("Posso destruí-los");
+        assertThat(f.reply()).contains(ConversationFocus.NOT_COVERED_HEADING + "\n- «Posso destruí-los»")
+                .contains(ConversationFocus.OTHER_CONDITIONS_HEADING); // ressalvas nunca omitidas
+    }
+
+    @Test
+    void foraDoProtocoloOuIndisponivelMantemARespostaIntegral() {
+        for (String bad : List.of("não é JSON", "{\"frases\":[\"U9.S1\"],\"condicoes\":[],\"nao_abrange\":[]}",
+                "{\"frases\":[],\"condicoes\":[{\"id\":\"C1\",\"estado\":\"ALHEIA\",\"excerto\":\"\"}],"
+                        + "\"nao_abrange\":[]}",
+                "{\"frases\":[],\"condicoes\":[],\"nao_abrange\":[],\"conclusao\":\"pode\"}",
+                "{\"frases\":[],\"condicoes\":[{\"id\":\"C1\",\"estado\":\"CUMPRIDA\",\"excerto\":\"\"},"
+                        + "{\"id\":\"C2\",\"estado\":\"ALHEIA\",\"excerto\":\"\"}],\"nao_abrange\":[]}")) {
+            modelReply = bad;
+            assertThat(focus().focus(List.of(UNIT), conversation())).as(bad).isEmpty();
+        }
+        modelReply = null;
+        assertThat(focus().focus(List.of(UNIT), conversation())).isEqualTo(Optional.empty());
+    }
+}

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, conversationApi, type ConversationTurn, type ConversationView } from "../api/client";
 import { DocumentedAnswerPanel } from "../components/DocumentedAnswerPanel";
+import { MarkdownText } from "../components/MarkdownText";
+import type { AnswerProjection } from "../api/types";
 
 /**
  * M1 — conversa governada (experimental). Mostra, em cada vez, o desfecho (resposta, pergunta complementar,
@@ -23,6 +25,31 @@ const FACT: Record<string, string> = {
   CONTRADICTED: "contraditado (volta a ser perguntado)",
 };
 
+/** A conversa sobrevive a uma nova autenticação no mesmo separador (o servidor guarda-a durante 2 h sem uso). */
+const STORAGE_KEY = "kf-m1-conversa";
+
+const PARECER: Record<string, string> = {
+  NONE: "Parecer profissional não indicado",
+  SUGGESTED: "Parecer profissional recomendado",
+  REQUIRED: "Parecer profissional necessário",
+};
+
+function indications(p: AnswerProjection | undefined): string {
+  if (!p) return "";
+  return JSON.stringify([p.visibleWarnings ?? [], p.visibleLimitations ?? [], p.visibleParecerRequirement ?? ""]);
+}
+
+/** Limitações, avisos e indicação de parecer da vez, uma vez cada (sem repetir frases iguais). */
+function Indications({ p }: { p: AnswerProjection }) {
+  const items = [...new Set([...(p.visibleWarnings ?? []), ...(p.visibleLimitations ?? [])])];
+  return (
+    <ul>
+      {items.map((w) => <li key={w}>{w}</li>)}
+      {p.visibleParecerRequirement && <li>{PARECER[p.visibleParecerRequirement] ?? p.visibleParecerRequirement}</li>}
+    </ul>
+  );
+}
+
 export function ConversationPage() {
   const [conv, setConv] = useState<ConversationView | null>(null);
   const [message, setMessage] = useState("");
@@ -32,14 +59,21 @@ export function ConversationPage() {
   async function startNew() {
     setError(null);
     try {
-      setConv(await conversationApi.start());
+      const c = await conversationApi.start();
+      sessionStorage.setItem(STORAGE_KEY, c.id);
+      setConv(c);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Erro inesperado.");
     }
   }
 
   useEffect(() => {
-    void startNew();
+    const saved = sessionStorage.getItem(STORAGE_KEY);
+    if (!saved) {
+      void startNew();
+      return;
+    }
+    conversationApi.get(saved).then(setConv).catch(() => void startNew());
   }, []);
 
   async function send(text: string) {
@@ -69,7 +103,13 @@ export function ConversationPage() {
         Os factos considerados são só os do vocabulário de aplicabilidade validado. Nenhuma condição nova é introduzida.
       </p>
       {error && <div className="banner error">{error}</div>}
-      {conv?.turns.map((t) => (
+      {conv?.turns.map((t, i) => {
+        const p = t.answer?.projectedAnswer;
+        const answered = (t.outcome === "ANSWER" || t.outcome === "ANSWER_LIMITED") && p;
+        // Vez anterior com resposta: se as indicações forem as mesmas, mostra-se uma linha que remete para ela.
+        const prev = conv.turns.slice(0, i).reverse().find((x) => x.answer?.projectedAnswer);
+        const same = answered && prev && indications(prev.answer?.projectedAnswer) === indications(p);
+        return (
         <div key={t.number} className="card" style={{ marginBottom: "1rem" }}>
           <p><strong>Vez {t.number}:</strong> {t.message}</p>
           {t.followUp && <p className="muted">Seguimento — pergunta considerada: «{t.effectiveQuestion}»</p>}
@@ -77,7 +117,24 @@ export function ConversationPage() {
             <strong>{OUTCOME[t.outcome]}</strong>
             {t.outcome !== "ANSWER" && t.outcome !== "ANSWER_LIMITED" && <><br />{t.reply}</>}
           </div>
-          {(t.outcome === "ANSWER" || t.outcome === "ANSWER_LIMITED") && t.answer?.projectedAnswer && <DocumentedAnswerPanel projection={t.answer.projectedAnswer} />}
+          {answered && t.answer?.focused && (
+            <>
+              <MarkdownText text={t.reply} className="value doc-answer-body" />
+              {same ? (
+                <details>
+                  <summary>Mantêm-se as limitações e a indicação de parecer da vez {prev!.number}</summary>
+                  <Indications p={p} />
+                </details>
+              ) : (
+                <section><strong>Limitações e parecer</strong><Indications p={p} /></section>
+              )}
+              <details>
+                <summary>Texto integral validado, fontes e indicações completas</summary>
+                <DocumentedAnswerPanel projection={p} />
+              </details>
+            </>
+          )}
+          {answered && !t.answer?.focused && <DocumentedAnswerPanel projection={p} />}
           {t.complementaryQuestion && conv.pending?.marker === t.complementaryQuestion.marker && t.number === conv.turns.length && (
             <p>
               <button disabled={busy} onClick={() => void send("Sim")}>Sim</button>{" "}
@@ -98,7 +155,8 @@ export function ConversationPage() {
             </details>
           )}
         </div>
-      ))}
+        );
+      })}
       <form onSubmit={onSubmit}>
         <textarea rows={3} maxLength={4000} value={message} onChange={(e) => setMessage(e.target.value)}
           placeholder={conv?.turns.length ? "Continue a conversa…" : "Faça uma pergunta…"} style={{ width: "100%" }} />

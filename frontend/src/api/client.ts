@@ -361,7 +361,7 @@ export type ConversationTurn = {
   outcome: "ANSWER" | "ANSWER_LIMITED" | "FACTS_INSUFFICIENT" | "NOT_APPLICABLE" | "KNOWLEDGE_INSUFFICIENT";
   reply: string; complementaryQuestion: ConversationPending | null; factsAfter: ConversationFact[];
   units: ConversationUnitDecision[];
-  answer: { projectedAnswer?: import("./types").AnswerProjection; providerCalled?: boolean } | null;
+  answer: { projectedAnswer?: import("./types").AnswerProjection; providerCalled?: boolean; focused?: boolean } | null;
 };
 export type ConversationView = {
   id: string; startedAt: string; anchorQuestion: string | null; facts: ConversationFact[];

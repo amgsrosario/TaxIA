@@ -83,6 +83,14 @@ public class ConversationService {
 
     public record AnswerResult(String reply, boolean limit, Object payload) {}
 
+    /**
+     * Percurso de resposta com o contexto da conversa: a pergunta efectiva (âncora e seguimento), as unidades
+     * recuperadas e as mensagens do utilizador no tema actual (a última é a da vez), para a resposta orientada.
+     */
+    public interface ConversationalPipeline {
+        AnswerResult answer(String effective, List<RetrievedCase> retrieved, List<ConversationFocus.UserMessage> topic);
+    }
+
     private static final class Conversation {
         final UUID id = UUID.randomUUID();
         final UUID organizationId;
@@ -94,6 +102,10 @@ public class ConversationService {
         final Map<ApplicabilityMarker, FactView> facts = new EnumMap<>(ApplicabilityMarker.class);
         PendingQuestion pending;
         final List<Turn> turns = new ArrayList<>();
+        /** Mensagens do utilizador desde a pergunta de referência (tema actual). */
+        final List<ConversationFocus.UserMessage> topicMessages = new ArrayList<>();
+        /** Unidades pertinentes já encontradas no tema actual: a continuidade não depende do tamanho da mensagem. */
+        final Set<UUID> topicUnits = new java.util.LinkedHashSet<>();
 
         Conversation(UUID organizationId) {
             this.organizationId = organizationId;
@@ -145,6 +157,10 @@ public class ConversationService {
     }
 
     public Optional<Turn> turn(UUID organizationId, UUID id, String message, AnswerPipeline pipeline) {
+        return turn(organizationId, id, message, (ConversationalPipeline) (e, r, t) -> pipeline.apply(e, r));
+    }
+
+    public Optional<Turn> turn(UUID organizationId, UUID id, String message, ConversationalPipeline pipeline) {
         Optional<Conversation> found = find(organizationId, id);
         if (found.isEmpty()) {
             return Optional.empty();
@@ -185,7 +201,7 @@ public class ConversationService {
             // 3. Continuidade: pergunta de referência e pergunta efectiva.
             boolean followUp;
             String effective;
-            if (answeredPending || (c.anchor != null && isFollowUp(norm, messageScope, c.anchor))) {
+            if (answeredPending || (c.anchor != null && isFollowUp(c, norm, message, messageScope))) {
                 followUp = true;
                 effective = answeredPending ? c.anchor : c.anchor + " " + message;
             } else {
@@ -207,8 +223,11 @@ public class ConversationService {
                 }
                 c.anchor = message;
                 effective = message;
+                c.topicMessages.clear();
+                c.topicUnits.clear();
             }
             c.pending = null;
+            c.topicMessages.add(new ConversationFocus.UserMessage(number, message));
 
             ConversationFacts facts = factsOf(c);
             Turn t = facts.apply(() -> decide(c, number, message, effective, followUp, facts, pipeline));
@@ -219,8 +238,12 @@ public class ConversationService {
     }
 
     private Turn decide(Conversation c, int number, String message, String effective, boolean followUp,
-            ConversationFacts facts, AnswerPipeline pipeline) {
-        List<RetrievedCase> retrieved = rag.findSimilar(c.organizationId, effective);
+            ConversationFacts facts, ConversationalPipeline pipeline) {
+        // Num seguimento, a pergunta de referência é sempre recuperada também: o conhecimento já encontrado no tema
+        // não se perde porque a mensagem nova, junta à âncora, se afasta dele.
+        List<RetrievedCase> retrieved = followUp && !effective.equals(c.anchor)
+                ? merge(rag.findSimilar(c.organizationId, c.anchor), rag.findSimilar(c.organizationId, effective))
+                : rag.findSimilar(c.organizationId, effective);
         List<RetrievedCase> relevant = retrieved.stream()
                 .filter(r -> Double.isFinite(r.similarity()) && r.similarity() >= relevanceFloor).toList();
         FiscalScopeFilter.FilterOutcome scope = scopeFilter.filterDetailed(effective, relevant);
@@ -233,11 +256,13 @@ public class ConversationService {
             ScopeReason reason = scope.reasonByQa().get(r.sourceQaId());
             units.add(new UnitDecision(r.sourceQaId(), r.title(), r.similarity(),
                     reason == null ? "—" : reason.name(), missing.stream().map(ApplicabilityMarker::label).toList()));
+            c.topicUnits.add(r.sourceQaId());
         }
+        List<ConversationFocus.UserMessage> topic = List.copyOf(c.topicMessages);
 
         boolean anyKept = scope.kept().stream().anyMatch(k -> k.sourceQaId() != null);
         if (anyKept) {
-            AnswerResult a = pipeline.apply(effective, retrieved);
+            AnswerResult a = pipeline.answer(effective, retrieved, topic);
             return new Turn(number, now(), message, effective, followUp,
                     a.limit() ? Outcome.ANSWER_LIMITED : Outcome.ANSWER, a.reply(), null,
                     factViews(c), units, a.payload());
@@ -281,7 +306,7 @@ public class ConversationService {
         }
 
         // Sem unidade pertinente aplicável nem facto a esclarecer: o percurso governado devolve a resposta-limite.
-        AnswerResult limit = pipeline.apply(effective, retrieved);
+        AnswerResult limit = pipeline.answer(effective, retrieved, topic);
         return new Turn(number, now(), message, effective, followUp, Outcome.KNOWLEDGE_INSUFFICIENT, limit.reply(),
                 null, factViews(c), units, limit.payload());
     }
@@ -290,18 +315,56 @@ public class ConversationService {
     private static final Pattern FOLLOW_UP_START = Pattern.compile("^(e|e se|e no caso|e quanto|e para|e quando|mas|entao)\\b.*");
 
     /**
-     * Continua a conversa: uma mensagem com começo elíptico de seguimento (mesmo que mude de imposto: «E no caso do
-     * IRC?»), ou uma mensagem curta sem imposto próprio diferente do da pergunta de referência.
+     * Continua o tema, salvo mudança explícita. Uma mensagem com começo elíptico curto continua sempre (mesmo que
+     * mude de imposto: «E no caso do IRC?»). Fora disso, abre tema novo só se (a) indicar um imposto ou uma operação
+     * fiscal próprios diferentes dos da pergunta de referência, ou (b) recuperar por si mesma conhecimento validado pertinente e
+     * nenhum dos já encontrados no tema. O tamanho da mensagem não decide: uma mensagem longa com factos novos
+     * («A sociedade não exerceu …») ou uma pergunta sobre o que falta saber continua o caso.
      */
-    private boolean isFollowUp(String norm, FiscalScope messageScope, String anchor) {
+    private boolean isFollowUp(Conversation c, String norm, String message, FiscalScope messageScope) {
         int words = norm.isBlank() ? 0 : norm.split("\\s+").length;
         if (words <= 12 && FOLLOW_UP_START.matcher(norm).matches()) {
             return true;
         }
-        FiscalScope anchorScope = classifier.classify(anchor);
+        FiscalScope anchorScope = classifier.classify(c.anchor);
         boolean ownDifferentDomain = !messageScope.domains().isEmpty()
                 && messageScope.domains().stream().noneMatch(anchorScope.domains()::contains);
-        return !ownDifferentDomain && words <= 12;
+        boolean ownDifferentOperation = !messageScope.operations().isEmpty()
+                && messageScope.operations().stream().noneMatch(anchorScope.operations()::contains);
+        if (ownDifferentDomain || ownDifferentOperation) {
+            return false;
+        }
+        Set<UUID> own = new java.util.HashSet<>();
+        for (RetrievedCase r : rag.findSimilar(c.organizationId, message)) {
+            if (r.sourceQaId() != null && Double.isFinite(r.similarity()) && r.similarity() >= relevanceFloor) {
+                own.add(r.sourceQaId());
+            }
+        }
+        boolean newKnowledgeOnly = !own.isEmpty() && own.stream().noneMatch(c.topicUnits::contains);
+        return !newKnowledgeOnly;
+    }
+
+    /** União das duas recuperações, sem repetir unidades (fica a maior semelhança), por semelhança decrescente. */
+    static List<RetrievedCase> merge(List<RetrievedCase> a, List<RetrievedCase> b) {
+        Map<Object, RetrievedCase> byKey = new java.util.LinkedHashMap<>();
+        for (RetrievedCase r : concat(a, b)) {
+            Object key = r.sourceQaId() != null ? r.sourceQaId()
+                    : java.util.Arrays.asList(r.sourceKind(), r.title(), r.content());
+            RetrievedCase prev = byKey.get(key);
+            if (prev == null || (Double.isFinite(r.similarity()) && r.similarity() > prev.similarity())) {
+                byKey.put(key, r);
+            }
+        }
+        List<RetrievedCase> out = new ArrayList<>(byKey.values());
+        out.sort(java.util.Comparator.comparingDouble((RetrievedCase r) ->
+                Double.isFinite(r.similarity()) ? r.similarity() : Double.NEGATIVE_INFINITY).reversed());
+        return out;
+    }
+
+    private static List<RetrievedCase> concat(List<RetrievedCase> a, List<RetrievedCase> b) {
+        List<RetrievedCase> all = new ArrayList<>(a);
+        all.addAll(b);
+        return all;
     }
 
     /**
