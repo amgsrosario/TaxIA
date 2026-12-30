@@ -101,7 +101,7 @@ class ConversationFocusTest {
                 .contains(ConversationFocus.CONDITIONS_HEADING + "\n- «" + C2 + "»\n  _— sobre isto, indicou: «Não"
                         + " exerci nenhum direito de prazo superior» (vez 2)_")
                 .contains("versão 7").contains(ConversationFocus.MATCHING_NOTICE)
-                .doesNotContain("A conservação faz-se em boa ordem."); // não pedida: fica no texto integral
+                .contains(ConversationFocus.REMAINDER_HEADING + "\n- A conservação faz-se em boa ordem."); // nunca omitida
         assertThat(occurrences(f.reply(), C1)).isEqualTo(1);
         assertThat(occurrences(f.reply(), C2)).isEqualTo(1);
         assertThat(f.conditions()).extracting(c -> c.state())
@@ -254,6 +254,28 @@ class ConversationFocusTest {
                 {"frases":[],"condicoes":[{"id":"C1","estado":"ALHEIA","excerto":""},
                   {"id":"C2","estado":"ALHEIA","excerto":""}],"nao_abrange":[],"outras_ressalvas":["U9.D1"]}""";
         assertThat(focus().focus(List.of(UNIT), conversation())).isEmpty(); // frase inexistente: fora do protocolo
+    }
+
+    @Test
+    void todasAsFrasesDoDesenvolvimentoAparecemSempre() {
+        // Revisão da Entrega 4 (BLOCKER, verificação): garantia estrutural, independente das marcas e do modelo.
+        modelReply = """
+                {"frases":[],"condicoes":[{"id":"C1","estado":"ALHEIA","excerto":""},
+                  {"id":"C2","estado":"ALHEIA","excerto":""}],"nao_abrange":[]}""";
+        Focused f = focus().focus(List.of(UNIT), conversation()).orElseThrow();
+        for (Sentence x : ConversationFocus.split("U1.D", DEVELOPMENT)) {
+            assertThat(occurrences(f.reply(), x.text())).as(x.text()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void incertezaOuPerguntaIndirectaNaoEDeclaracaoDeFacto() {
+        assertThat(ConversationFocus.inQuestion("exerci um direito de prazo superior",
+                "Não sei se exerci um direito de prazo superior.")).isTrue();
+        assertThat(ConversationFocus.inQuestion("o titular exerceu um direito de prazo superior",
+                "Gostaria de saber se o titular exerceu um direito de prazo superior.")).isTrue();
+        assertThat(ConversationFocus.inQuestion("Não exerci nenhum direito de prazo superior",
+                "Não exerci nenhum direito de prazo superior. Posso destruí-los?")).isFalse();
     }
 
     @Test

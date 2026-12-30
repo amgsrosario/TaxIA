@@ -101,6 +101,8 @@ public class ConversationFocus {
             + " do seu caso. A conclusão para o caso concreto não é tirada automaticamente._";
     static final String OTHER_CONDITIONS_HEADING = "**Outras ressalvas do mesmo texto validado:**";
     static final String NOT_COVERED_HEADING = "**O conhecimento validado não trata de:**";
+    static final String REMAINDER_HEADING = "**Restante texto do desenvolvimento validado** _(não seleccionado para esta"
+            + " pergunta; mostrado para que nenhuma condição ou ressalva fique omitida)_";
     static final String NO_ANSWER_SENTENCE = "_Nenhuma frase do conhecimento validado responde directamente a esta"
             + " pergunta._";
     static final String MATCHING_NOTICE = "_As frases foram escolhidas automaticamente e a relação entre o que indicou"
@@ -415,6 +417,21 @@ public class ConversationFocus {
             parts.add(NOT_COVERED_HEADING + "\n" + String.join("\n", notCovered.stream()
                     .map(n -> "- «" + n + "»").toList()));
         }
+        // Garantia estrutural: todas as frases do desenvolvimento validado aparecem na resposta, nas condições, nas
+        // ressalvas ou aqui. Não depende das marcas nem do modelo (a síntese resume o desenvolvimento).
+        Set<String> displayed = new HashSet<>(shown);
+        conditions.forEach(c -> displayed.add(c.condition().sentence().text()));
+        for (int u = 0; u < published.size(); u++) {
+            String prefix = "U" + (u + 1) + ".D";
+            boolean hasDevelopment = sentences.keySet().stream().anyMatch(k -> k.startsWith(prefix));
+            String own = hasDevelopment ? prefix : "U" + (u + 1) + ".S";
+            List<String> rest = sentences.values().stream().filter(x -> x.id().startsWith(own))
+                    .map(Sentence::text).filter(t -> !displayed.contains(t)).toList();
+            if (!rest.isEmpty()) {
+                parts.add(REMAINDER_HEADING + (published.size() > 1 ? " — «" + published.get(u).title() + "»" : "")
+                        + "\n" + String.join("\n", rest.stream().map(t -> "- " + t).toList()));
+            }
+        }
         // Só quando todas as condições do texto têm resposta do utilizador (uma condição julgada alheia à pergunta
         // também não foi respondida): a linha não pode sugerir que nada falta.
         if (!conditions.isEmpty() && conditions.stream().allMatch(c -> c.state() == ConditionState.RESPONDIDA)) {
@@ -461,6 +478,9 @@ public class ConversationFocus {
         return (double) common / Math.min(x.size(), y.size());
     }
 
+    private static final Pattern UNCERTAIN = Pattern.compile("\\b(nao sei|desconheco|nao tenho a certeza|nao tenho certeza"
+            + "|talvez|duvida|gostaria de saber|queria saber|pergunto se|sera que|nao e claro|nao esta claro)\\b");
+
     static String messageOf(Integer turn, List<UserMessage> messages) {
         if (turn == null) return null;
         return messages.stream().filter(m -> m.turn() == turn).map(UserMessage::text).findFirst().orElse(null);
@@ -472,8 +492,14 @@ public class ConversationFocus {
         int at = message.indexOf(excerpt);
         if (at < 0) return true;
         int end = at + excerpt.length();
+        int start = at;
+        while (start > 0 && ".!?".indexOf(message.charAt(start - 1)) < 0) start--;
         while (end < message.length() && ".!?".indexOf(message.charAt(end)) < 0) end++;
-        return end < message.length() && message.charAt(end) == '?';
+        if (end < message.length() && message.charAt(end) == '?') return true;
+        // Incerteza ou pergunta indirecta na mesma frase: não é a declaração de um facto.
+        String sentence = Normalizer.normalize(message.substring(start, end), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+        return UNCERTAIN.matcher(sentence).find();
     }
 
     private static String titleOf(String sentenceId, List<RetrievedCase> published) {
